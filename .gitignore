@@ -1,0 +1,8 @@
+
+*.o
+*.err
+*.out
+gmres
+gmres_time.txt
+
+sparseMatrixSet
