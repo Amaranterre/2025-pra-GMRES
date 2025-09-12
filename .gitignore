@@ -2,6 +2,8 @@
 *.o
 *.err
 *.out
+core.*
+
 gmres
 gmres_time.txt
 
