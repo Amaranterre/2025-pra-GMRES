@@ -123,7 +123,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     // 若要采用其他的稀疏矩阵压缩格式，需从DCU端的CSR矩阵开始转换，且格式转换的代码必须包含到计时范围内
     const uint N = A_d->nrows;
 
-    std::vector<double> r0(N);
+    double *r0 = NULL;
+    hipMallocHost((void**) &r0, N * sizeof(double));
+
     std::vector<double> V((RESTART_TIMES + 1) * N);
     std::vector<double> s(RESTART_TIMES + 1, 0.0);
     std::vector<double> V0(N);
@@ -146,6 +148,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     int iteration = 0;
 
     // Initialize DCU resources
+    hipStream_t stream;
+    hipStreamCreate(&stream);
+    
     const int NORM_BLOCKS_PER_GRID = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
 
     uint nrows = A_d -> nrows;
@@ -191,7 +196,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         // ==========外迭代============
         
         // Get r0: Start
-        hipMemcpy(d_r0, r0.data(), nrows * sizeof(double), hipMemcpyHostToDevice);
+        hipMemcpy(d_r0, r0, nrows * sizeof(double), hipMemcpyHostToDevice);
         hipMemcpy(d_x_d, x_d, nrows * sizeof(double), hipMemcpyHostToDevice);
 
         spmv_dcu(d_rows, d_cols, d_vals, d_x_d, d_r0, N);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
@@ -205,10 +210,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         dscal_dcu(alpha, d_r0, N);
 
         // Get r0: END
-        hipMemcpy(r0.data(), d_r0, nrows * sizeof(double), hipMemcpyDeviceToHost);
-        hipMemcpy(x_d, d_x_d, nrows * sizeof(double), hipMemcpyDeviceToHost);
+        hipMemcpy(r0, d_r0, nrows * sizeof(double), hipMemcpyDeviceToHost);
+        hipMemcpy(x_d, d_x_d, nrows * sizeof(double), hipMemcpyDeviceToHost, stream);
 
-        dcopy(r0.data(), V.data(), N);
+        dcopy(r0, V.data(), N);
 
         // 初始化残差向量
         fill(s.begin(), s.end(), 0.0);
@@ -230,20 +235,20 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             std::vector<double> V_i(N);
             dcopy(V.data() + i * N, V_i.data(), N);
 
-            spmv(A_d->rows, A_d->cols, A_d->vals, V_i.data(), r0.data(), N);
+            spmv(A_d->rows, A_d->cols, A_d->vals, V_i.data(), r0, N);
 
             for (k = 0; k <= i; k++)
             {
-                H[k * RESTART_TIMES + i] = dotProduct(r0.data(), V.data() + k * N, N);
+                H[k * RESTART_TIMES + i] = dotProduct(r0, V.data() + k * N, N);
 
                 alpha = -H[k * RESTART_TIMES + i];
-                daxpy(alpha, V.data() + N * k, r0.data(), N);
+                daxpy(alpha, V.data() + N * k, r0, N);
             }
-            H[(i + 1) * RESTART_TIMES + i] = calculateNorm(r0.data(), N);
+            H[(i + 1) * RESTART_TIMES + i] = calculateNorm(r0, N);
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
-            dscal(alpha, r0.data(), N);
-            dcopy(r0.data(), V.data() + N * (i + 1), N);
+            dscal(alpha, r0, N);
+            dcopy(r0, V.data() + N * (i + 1), N);
 
             rotation2(RESTART_TIMES, H.data(), cs.data(), sn.data(), s.data(), i);
 
@@ -281,8 +286,13 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_x_d);
     hipFree(d_r0);
     hipFree(_d_b);
-    hipFree(d_norm_partial_sums);
+    hipFree(d_norm_partial_sums);    
+    hipFree(r0);
+    
     free(h_norm_partial_sums);
+
+
+    hipStreamDestroy(stream);
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }

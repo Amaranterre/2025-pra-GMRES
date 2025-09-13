@@ -4,6 +4,9 @@
 #include "sparseMatrix.hpp"
 #include "gmres.hpp"
 
+#include "hip/hip_runtime.h"
+#include <hip/hip_runtime.h>
+
 using RESULT=std::tuple<int, float, double>;
 
 void loadBinToCSR(SpM<double> &A, std::string mtx_path)
@@ -43,8 +46,14 @@ int main(int argc, char *argv[])
     std::vector<double> b_double(A_double.nrows, 1); //禁止修改
     initialize(&A_double, &x_double[0], &b_double[0]);
 
+    double *h_x_double = NULL;
+    hipMallocHost((void**) &h_x_double, A_double.nrows * sizeof(double));
+    for(int i = 0; i < A_double.nrows; i++) {
+        h_x_double[i] = x_double[i];
+    }
+
     std::cout << "start running gmres" << std::endl;
-    auto res = gmres(&A_double, &x_double[0], &b_double[0]); // GMRES算法核心，需重点优化
+    auto res = gmres(&A_double, h_x_double, &b_double[0]); // GMRES算法核心，需重点优化
 
     std::cout << "iters = " << std::get<0>(res) << ", time = "  << std::get<1>(res) << "ms, resid = " << std::get<2>(res) << std::endl;
 
@@ -57,6 +66,8 @@ int main(int argc, char *argv[])
     outfile << mtx_name << " " << std::get<0>(res) << " " << std::get<1>(res) << " " << std::get<2>(res) << "\n";
     outfile.close();
     // ==============禁止修改上列结果输出==============
+
+    hipFree(h_x_double);
     
     return 0;
 }
