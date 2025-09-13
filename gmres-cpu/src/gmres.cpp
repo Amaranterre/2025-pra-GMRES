@@ -8,6 +8,7 @@
 #include <chrono>
 #include "sparseMatrix.hpp"
 #include "gmres.hpp"
+#include "dcu_algr.hpp"
 
 #include "hip/hip_runtime.h"
 #include <hip/hip_runtime.h>
@@ -55,50 +56,7 @@ void rotation2(uint Am, double *H, double *cs, double *sn, double *s, uint i)
     applyRotation(s[i], s[i + 1], cs[i], sn[i]);
 }
 
-const int CACULATE_NORM_BLOCK_SIZE = 256;
-__global__ void calculateNorm_kernel(const double* vec, uint N, double *o) {
-    __shared__ double reduction[CACULATE_NORM_BLOCK_SIZE];
 
-    unsigned int tid = threadIdx.x;
-    unsigned int i = blockIdx.x * blockDim.x + tid;
-    reduction[tid] = (i < N) ? vec[i] * vec[i] : 0.0f;
-    
-    __syncthreads();
-
-    for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
-        if (tid < s) {
-            reduction[tid] += reduction[tid + s];
-        }
-        __syncthreads();
-    }
-
-    if (tid == 0) {
-        o[blockIdx.x] = reduction[0];
-    }
-}
-double calculateNorm_dcu(const double* vec, uint N) {
-    dim3 threadsPerBlock(CACULATE_NORM_BLOCK_SIZE); 
-    dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
-
-    double total_sum = 0.0f;    
-    
-    double *d_partial_sums = NULL;
-    hipMalloc((void **) &d_partial_sums, blocksPerGrid.x * sizeof(double));
-
-    calculateNorm_kernel<<<blocksPerGrid, threadsPerBlock>>>(vec, N, d_partial_sums);
-
-    double *h_partial_sums = (double*)malloc(blocksPerGrid.x * sizeof(double));
-    hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(double), hipMemcpyDeviceToHost);
-
-    for(int i = 0; i < blocksPerGrid.x; i++) {
-        total_sum += h_partial_sums[i];
-    }
-
-    hipFree(d_partial_sums);
-    free(h_partial_sums);
-
-    return total_sum;
-}
 double calculateNorm(const double* vec, uint N) {
     double sum = 0.0;
     for (uint i = 0; i < N; ++i) {
@@ -107,24 +65,6 @@ double calculateNorm(const double* vec, uint N) {
     return std::sqrt(sum);
 }
 
-__global__ void spmv_kernel_v1(const uint* rowPtr, const uint* colInd, const double* values,
-          const double* x, double* y, uint numRows) {
-    int row = blockIdx.x * blockDim.x + threadIdx.x;
-    if(row < numRows) {
-        double sum = 0;
-        for(uint j = rowPtr[row]; j < rowPtr[row+1]; ++j) {
-            sum += values[j] * x[colInd[j]];
-        }
-        y[row] = sum;            
-    }
-
-}
-void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values,
-          const double* d_x, double* d_y, uint numRows) {
-    dim3 threadsPerBlock(256); 
-    dim3 blocksPerGrid((numRows + threadsPerBlock.x - 1) / threadsPerBlock.x);
-    spmv_kernel_v1<<<blocksPerGrid, threadsPerBlock>>>(d_rowPtr, d_colInd, d_values, d_x, d_y, numRows);
-}
 
 void spmv(const uint* rowPtr, const uint* colInd, const double* values,
           const double* x, double* y, uint numRows) {
@@ -137,6 +77,7 @@ void spmv(const uint* rowPtr, const uint* colInd, const double* values,
     }
 }
 
+
 double dotProduct(const double* x, const double* y, uint N) {
     double sum = 0.0;
     for (uint i = 0; i < N; ++i) {
@@ -145,54 +86,13 @@ double dotProduct(const double* x, const double* y, uint N) {
     return sum;
 }
 
-#define VEC_THREAD_LABOUR 4
-/*
- * We use 'stride' strategy, each thread take care of number of `VEC_THREAD_LABOUR` elements,
- * and each block take care of number of `blockDim.x * VEC_THREAD_LABOUR` elements
- */
-__global__ void daxpy_kernel(double alpha, const double* x, double* y, uint N) {
-    int i;
-    unsigned int block_st = (blockDim.x * blockIdx.x) * VEC_THREAD_LABOUR;
 
-    for(
-        i = block_st + threadIdx.x; 
-        i < block_st + blockDim.x * VEC_THREAD_LABOUR && i < N; 
-        i += blockDim.x
-    ) {
-        y[i] += alpha * x[i];
-    }
-}
-void daxpy_dcu(double alpha, const double* x, double* y, uint N) {
-    dim3 threadsPerBlock(256); 
-    dim3 blocksPerGrid((N + (threadsPerBlock.x * VEC_THREAD_LABOUR) - 1) / 
-                            (threadsPerBlock.x * VEC_THREAD_LABOUR) );
-
-    daxpy_kernel<<<blocksPerGrid, threadsPerBlock>>>(alpha, x, y, N);
-}
 void daxpy(double alpha, const double* x, double* y, uint N) {
     for (uint i = 0; i < N; ++i) {
         y[i] += alpha * x[i];
     }
 }
 
-__global__ void dscal_kernel(double alpha, double* x, uint N) {
-    int i;
-    unsigned int block_st = (blockDim.x * blockIdx.x) * VEC_THREAD_LABOUR;
-
-    for(
-        i = block_st + threadIdx.x; 
-        i < block_st + blockDim.x * VEC_THREAD_LABOUR && i < N; 
-        i += blockDim.x
-    ) {
-        x[i] *= alpha;
-    }
-}
-void dscal_dcu(double alpha, double* x, uint N) {
-    dim3 threadsPerBlock(256); 
-    dim3 blocksPerGrid((N + (threadsPerBlock.x * VEC_THREAD_LABOUR) - 1) / 
-                            (threadsPerBlock.x * VEC_THREAD_LABOUR) );
-    dscal_kernel<<<blocksPerGrid, threadsPerBlock>>>(alpha, x, N);
-}
 void dscal(double alpha, double* x, uint N) {
     for (uint i = 0; i < N; ++i) {
         x[i] *= alpha;
@@ -246,6 +146,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     int iteration = 0;
 
     // Initialize DCU resources
+    const int NORM_BLOCKS_PER_GRID = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
+
     uint nrows = A_d -> nrows;
     uint ncols = A_d -> ncols;
     uint nnz = A_d -> nnz;
@@ -256,6 +158,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double *d_x_d = NULL;
     double *d_r0 = NULL;
     double *_d_b = NULL;
+    double *d_norm_partial_sums = NULL;
+    double *h_norm_partial_sums = NULL;
 
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
     hipMalloc((void **) &d_cols, nnz * sizeof(uint));
@@ -263,6 +167,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void **) &d_x_d, nrows * sizeof(double));
     hipMalloc((void **) &d_r0, nrows * sizeof(double));
     hipMalloc((void **) &_d_b, nrows * sizeof(double));
+    hipMalloc((void **) &d_norm_partial_sums, NORM_BLOCKS_PER_GRID * sizeof(double));
+    h_norm_partial_sums = (double*)malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
 
     hipMemcpy(d_rows, A_d->rows, (nrows + 1) * sizeof(uint), hipMemcpyHostToDevice);
     hipMemcpy(d_cols, A_d->cols, nnz * sizeof(uint), hipMemcpyHostToDevice);
@@ -288,12 +194,13 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         hipMemcpy(d_r0, r0.data(), nrows * sizeof(double), hipMemcpyHostToDevice);
         hipMemcpy(d_x_d, x_d, nrows * sizeof(double), hipMemcpyHostToDevice);
 
-        spmv_dcu(d_rows, d_cols, d_vals, d_x_d, d_r0, N);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
+        spmv_dcu(d_rows, d_cols,   +
+        00, d_x_d, d_r0, N);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
         daxpy_dcu(alpha, _d_b, d_r0, N);
 
-        beta = calculateNorm_dcu(d_r0, N);
+        beta = calculateNorm_dcu(d_r0, d_norm_partial_sums, h_norm_partial_sums, N);
 
         alpha = -1.0 / beta;
         dscal_dcu(alpha, d_r0, N);
@@ -375,6 +282,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_x_d);
     hipFree(d_r0);
     hipFree(_d_b);
+    hipFree(d_norm_partial_sums);
+    free(h_norm_partial_sums);
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }
