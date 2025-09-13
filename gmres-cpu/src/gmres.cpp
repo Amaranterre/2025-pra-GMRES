@@ -194,8 +194,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         hipMemcpy(d_r0, r0.data(), nrows * sizeof(double), hipMemcpyHostToDevice);
         hipMemcpy(d_x_d, x_d, nrows * sizeof(double), hipMemcpyHostToDevice);
 
-        spmv_dcu(d_rows, d_cols,   +
-        00, d_x_d, d_r0, N);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
+        spmv_dcu(d_rows, d_cols, d_vals, d_x_d, d_r0, N);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
         daxpy_dcu(alpha, _d_b, d_r0, N);

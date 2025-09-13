@@ -11,7 +11,7 @@
 #include <chrono>
 #include "sparseMatrix.hpp"
 
-const int NORM_BLOCK_SIZE = 1024;
+const int NORM_BLOCK_SIZE = 256;
 
 void dscal_dcu(double alpha, double* x, uint N);
 
