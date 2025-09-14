@@ -193,13 +193,13 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMemcpy(d_vals, A_d->vals, nnz * sizeof(double), hipMemcpyHostToDevice);
     hipMemcpy(_d_b, _b, nrows * sizeof(double), hipMemcpyHostToDevice);
      
-    auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
+    // auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
     
     // =======如果已移植为DCU代码，请更换为下列计时==========
-    // hipEvent_t test_start_event, test_stop_event;
-    // hipEventCreate(&test_start_event);
-    // hipEventCreate(&test_stop_event);
-    // hipEventRecord(test_start_event, 0);
+    hipEvent_t test_start_event, test_stop_event;
+    hipEventCreate(&test_start_event);
+    hipEventCreate(&test_stop_event);
+    hipEventRecord(test_start_event, 0);
 
     // 任何对稀疏矩阵的预处理操作，如稀疏矩阵压缩格式转换、非零元数组或向量的精度转换、稀疏矩阵的非零元特征计算等，均需放在计时范围内，相关内存申请和释放除外
 
@@ -287,14 +287,14 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         hipDeviceSynchronize();
     } while (resid > RESID_LIMIT && iteration <= ITERATION_LIMIT);
 
-    auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
-    std::chrono::duration<float, std::milli> duration = stop - start;       //禁止修改
-    float test_time = duration.count();                                     //禁止修改
+    // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
+    // std::chrono::duration<float, std::milli> duration = stop - start;       //禁止修改
+    // float test_time = duration.count();                                     //禁止修改
     // =======如果已移植为DCU代码，请更换为下列计时==========
-    // hipEventRecord(test_stop_event, 0);                                  //禁止修改  
-    // hipEventSynchronize(test_stop_event);                                //禁止修改
-    // float test_time = 0.0;                                               //禁止修改
-    // hipEventElapsedTime(&test_time, test_start_event, test_stop_event);  //禁止修改
+    hipEventRecord(test_stop_event, 0);                                  //禁止修改  
+    hipEventSynchronize(test_stop_event);                                //禁止修改
+    float test_time = 0.0;                                               //禁止修改
+    hipEventElapsedTime(&test_time, test_start_event, test_stop_event);  //禁止修改
 
     hipFree(d_rows);
     hipFree(d_cols);
