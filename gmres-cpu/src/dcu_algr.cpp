@@ -24,6 +24,7 @@ __global__ void calculateNorm_kernel(const double* vec, uint N, double *o) {
         o[blockIdx.x] = reduction[0];
     }
 }
+
 double calculateNorm_dcu(const double* vec, double* d_partial_sums, double *h_partial_sums, uint N) {
     dim3 threadsPerBlock(NORM_BLOCK_SIZE); 
     dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
@@ -41,6 +42,46 @@ double calculateNorm_dcu(const double* vec, double* d_partial_sums, double *h_pa
     }
 
     return std::sqrt(total_sum);
+}
+
+__global__ void dotProduct_kernel(const double* x, const double* y, double* o, uint N) {
+    __shared__ double reduction[DOTPRODUCT_BLOCK_SIZE];
+
+    unsigned int tid = threadIdx.x;
+    unsigned int i = blockIdx.x * blockDim.x + tid;
+    reduction[tid] = (i < N) ? x[i] * y[i] : 0.0f;
+    
+    __syncthreads();
+
+    for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (tid < s) {
+            reduction[tid] += reduction[tid + s];
+        }
+        __syncthreads();
+    }
+
+    if (tid == 0) {
+        o[blockIdx.x] = reduction[0];
+    }
+}
+
+double dotProduct_dcu(const double* x, const double* y, double* d_partial_sums, double *h_partial_sums, uint N) {
+    dim3 threadsPerBlock(DOTPRODUCT_BLOCK_SIZE); 
+    dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
+
+    double total_sum = 0.0f;    
+
+    dotProduct_kernel<<<blocksPerGrid, threadsPerBlock>>>(x, y, d_partial_sums, N);
+
+
+    /* Add overlapping by async*/
+    hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(double), hipMemcpyDeviceToHost);
+
+    for(int i = 0; i < blocksPerGrid.x; i++) {
+        total_sum += h_partial_sums[i];
+    }
+
+    return total_sum;
 }
 
 __global__ void spmv_kernel_v1(const uint* rowPtr, const uint* colInd, const double* values,
@@ -107,4 +148,109 @@ void dscal_dcu(double alpha, double* x, uint N) {
     dim3 blocksPerGrid((N + (threadsPerBlock.x * VEC_THREAD_LABOUR) - 1) / 
                             (threadsPerBlock.x * VEC_THREAD_LABOUR) );
     dscal_kernel<<<blocksPerGrid, threadsPerBlock>>>(alpha, x, N);
+}
+
+__device__ void applyRotation_device(double &dx, double &dy, double &cs, double &sn)
+{
+    double temp = cs * dx + sn * dy;
+    dy = (-sn) * dx + cs * dy;
+    dx = temp;
+}
+
+__device__ void generateRotation_device(double &dx, double &dy, double &cs, double &sn)
+{
+    if (dx == 0.0)
+    {
+        cs = 0.0;
+        sn = 1.0;
+    }
+    else
+    {
+        double scale = fabs(dx) + fabs(dy);
+        double norm = scale * sqrt((dx / scale) * (dx / scale) +
+                                   (dy / scale) * (dy / scale));
+        double alpha = (dx > 0.0) ? 1.0 : -1.0; 
+        cs = fabs(dx) / norm;
+        sn = alpha * dy / norm;
+    }
+}
+
+__global__ void rotation2_kernel(uint Am, double *H, double *cs, double *sn, double *s, uint i)
+{
+    for (uint k = 0; k < i; k++)
+    {
+        applyRotation_device(H[k * Am + i], H[(k + 1) * Am + i], cs[k], sn[k]);
+    }
+
+    double h_i = H[i * Am + i];
+    double h_ip1 = H[(i + 1) * Am + i];
+
+    double& cs_i = cs[i];
+    double& sn_i = sn[i];
+
+    generateRotation_device(h_i, h_ip1, cs_i, sn_i);
+
+    applyRotation_device(h_i, h_ip1, cs_i, sn_i);
+    H[i * Am + i] = h_i;
+    H[(i + 1) * Am + i] = h_ip1;
+
+    applyRotation_device(s[i], s[i + 1], cs_i, sn_i);
+}
+
+
+void rotation2_dcu(uint Am, double *H, double *cs, double *sn, double *s, uint i) {
+    rotation2_kernel<<<1, 1>>> (Am, H, cs, sn, s, i);
+}
+
+__global__ void dfill_kernel(double *s, double val) {
+    s[threadIdx.x] = val;
+}
+
+void dfill_dcu(double *s, double val,int N) {
+    if (N > 32) {
+        printf("dfill_dcu for N > 32 Unimplemented");
+        exit(1);
+    }
+
+    dfill_kernel<<<1, N>>>(s, val);
+
+
+}
+
+__global__ void solverTri_kernel(int Am, int i, const double* H, double* s) {
+    // TODO(shiver): Use __shared__ memory store `s`
+    // TODO(shiver): Use hipBlas implementation
+    
+    for (int j = i; j >= 0; j--) {
+        if (threadIdx.x == 0) {
+            s[j] /= H[Am * j + j];
+        }
+        __syncthreads();
+
+        int k = threadIdx.x;
+        if (k < j) {
+            s[k] -= H[k * Am + j] * s[j];
+            k += blockDim.x;
+        }
+        __syncthreads();
+    }
+}
+
+void sovlerTri_dcu(int Am, int i, double *H, double *s) {
+    if (i > 32) {
+        printf("sovlerTri_dcu for i > 32 Unimplemented");
+        exit(1);
+    }
+
+    // TODO (shiver): use hipBlas implementation
+    if(i > 0) {
+        solverTri_kernel<<<1, i>>>(Am, i, H, s);        
+    } else if(i == 0) {
+        solverTri_kernel<<<1, 1>>>(Am, i, H, s);        
+    }
+
+}
+
+void dcopy_dcu(const double* src, double* dst, uint N) {
+    hipMemcpy(dst, src, N * sizeof(double), hipMemcpyDeviceToDevice);
 }

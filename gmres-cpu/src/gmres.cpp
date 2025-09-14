@@ -123,15 +123,27 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     // 若要采用其他的稀疏矩阵压缩格式，需从DCU端的CSR矩阵开始转换，且格式转换的代码必须包含到计时范围内
     const uint N = A_d->nrows;
 
-    double *r0 = NULL;
-    hipMallocHost((void**) &r0, N * sizeof(double));
+    double *V = NULL;
+    hipMalloc((void**) &V, (RESTART_TIMES + 1) * N * sizeof(double));
 
-    std::vector<double> V((RESTART_TIMES + 1) * N);
-    std::vector<double> s(RESTART_TIMES + 1, 0.0);
-    std::vector<double> V0(N);
-    std::vector<double> H((RESTART_TIMES + 1) * RESTART_TIMES);
-    std::vector<double> cs(RESTART_TIMES);
-    std::vector<double> sn(RESTART_TIMES);
+    double *s = NULL;
+    s = (double*) malloc((RESTART_TIMES + 1) * sizeof(double));
+    // hipMalloc((void**) &s, (RESTART_TIMES + 1) * sizeof(double));
+
+    double *V0 = NULL;
+    hipMalloc((void**) &V0, N * sizeof(double));
+
+    double *H = NULL;
+    H = (double*) malloc((RESTART_TIMES + 1) * RESTART_TIMES * sizeof(double));
+    // hipMalloc((void**) &H, (RESTART_TIMES + 1) * RESTART_TIMES * sizeof(double));
+
+    double *cs = NULL;
+    cs = (double*) malloc(RESTART_TIMES * sizeof(double));
+    // hipMalloc((void**) &cs, RESTART_TIMES * sizeof(double));
+
+    double *sn = NULL;
+    sn = (double*) malloc(RESTART_TIMES * sizeof(double));
+    // hipMalloc((void**) &sn, RESTART_TIMES * sizeof(double));
 
     double H_cpu;
     double beta_cpu;
@@ -163,8 +175,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double *d_x_d = NULL;
     double *d_r0 = NULL;
     double *_d_b = NULL;
-    double *d_norm_partial_sums = NULL;
-    double *h_norm_partial_sums = NULL;
+    double *d_partial_sums = NULL;
+    double *h_partial_sums = NULL;
 
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
     hipMalloc((void **) &d_cols, nnz * sizeof(uint));
@@ -172,9 +184,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void **) &d_x_d, nrows * sizeof(double));
     hipMalloc((void **) &d_r0, nrows * sizeof(double));
     hipMalloc((void **) &_d_b, nrows * sizeof(double));
-    hipMalloc((void **) &d_norm_partial_sums, NORM_BLOCKS_PER_GRID * sizeof(double));
-    h_norm_partial_sums = (double*)malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
+    hipMalloc((void **) &d_partial_sums, NORM_BLOCKS_PER_GRID * sizeof(double));
+    h_partial_sums = (double*)malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
 
+    hipMemcpy(d_x_d, x_d, nrows * sizeof(double), hipMemcpyHostToDevice);
     hipMemcpy(d_rows, A_d->rows, (nrows + 1) * sizeof(uint), hipMemcpyHostToDevice);
     hipMemcpy(d_cols, A_d->cols, nnz * sizeof(uint), hipMemcpyHostToDevice);
     hipMemcpy(d_vals, A_d->vals, nnz * sizeof(double), hipMemcpyHostToDevice);
@@ -194,29 +207,24 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     do
     {
         // ==========外迭代============
-        
-        // Get r0: Start
-        hipMemcpy(d_r0, r0, nrows * sizeof(double), hipMemcpyHostToDevice);
-        hipMemcpy(d_x_d, x_d, nrows * sizeof(double), hipMemcpyHostToDevice);
-
         spmv_dcu(d_rows, d_cols, d_vals, d_x_d, d_r0, N);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
         daxpy_dcu(alpha, _d_b, d_r0, N);
 
-        beta = calculateNorm_dcu(d_r0, d_norm_partial_sums, h_norm_partial_sums, N);
+        // calculateNorm_dcu synchronize automatically
+        beta = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
 
         alpha = -1.0 / beta;
         dscal_dcu(alpha, d_r0, N);
 
-        // Get r0: END
-        hipMemcpy(r0, d_r0, nrows * sizeof(double), hipMemcpyDeviceToHost);
-        hipMemcpy(x_d, d_x_d, nrows * sizeof(double), hipMemcpyDeviceToHost, stream);
+        hipDeviceSynchronize();
 
-        dcopy(r0, V.data(), N);
+        dcopy_dcu(d_r0, V, N);
 
         // 初始化残差向量
-        fill(s.begin(), s.end(), 0.0);
+        // We choose to fill s[1:RESTART_TIMES]
+        memset(s, 0, (RESTART_TIMES + 1) * sizeof(double));
         s[0] = beta;
 
         resid = std::abs(beta);
@@ -228,29 +236,30 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         }
         do
         {
-            // ==========内迭代============
             i++;
             iteration++;
 
-            std::vector<double> V_i(N);
-            dcopy(V.data() + i * N, V_i.data(), N);
-
-            spmv(A_d->rows, A_d->cols, A_d->vals, V_i.data(), r0, N);
+            spmv_dcu(d_rows, d_cols, d_vals, V + i * N, d_r0, N);
 
             for (k = 0; k <= i; k++)
             {
-                H[k * RESTART_TIMES + i] = dotProduct(r0, V.data() + k * N, N);
+                // `dotProduct_dcu` synchronize automatically
+                H[k * RESTART_TIMES + i] = dotProduct_dcu(d_r0, V + k * N, d_partial_sums, h_partial_sums, N);
+                hipDeviceSynchronize();
 
                 alpha = -H[k * RESTART_TIMES + i];
-                daxpy(alpha, V.data() + N * k, r0, N);
+                daxpy_dcu(alpha, V + N * k, d_r0, N);
             }
-            H[(i + 1) * RESTART_TIMES + i] = calculateNorm(r0, N);
+            hipDeviceSynchronize();
+
+            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0,d_partial_sums, h_partial_sums, N);
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
-            dscal(alpha, r0, N);
-            dcopy(r0, V.data() + N * (i + 1), N);
+            dscal_dcu(alpha, d_r0, N);
+            dcopy_dcu(d_r0, V + N * (i + 1), N);
 
-            rotation2(RESTART_TIMES, H.data(), cs.data(), sn.data(), s.data(), i);
+            rotation2(RESTART_TIMES, H, cs, sn, s, i);
+            hipDeviceSynchronize();
 
             resid = std::abs(s[i + 1]);
             // std::cout << "iteration " << iteration << ", resid = " << resid/init_res << std::endl;
@@ -259,16 +268,23 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             {
                 break;
             }
+
         } while (i + 1 < RESTART_TIMES && iteration <= ITERATION_LIMIT);
 
+        // TODO(Shiver): remove this if plausible
+        hipDeviceSynchronize();
+
         // 求解上三角系统
-        sovlerTri(RESTART_TIMES, i, H.data(), s.data());
+        sovlerTri(RESTART_TIMES, i, H, s);
 
         // 更新解
         for (j = 0; j <= i; j++)
         {
-            daxpy(s[j], V.data() + j * N, x_d, N);
+            daxpy_dcu(s[j], V + j * N, d_x_d, N);
         }
+
+        // TODO(Shiver): remove this if plausible
+        hipDeviceSynchronize();
     } while (resid > RESID_LIMIT && iteration <= ITERATION_LIMIT);
 
     auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
@@ -286,13 +302,15 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_x_d);
     hipFree(d_r0);
     hipFree(_d_b);
-    hipFree(d_norm_partial_sums);    
-    hipFree(r0);
+    hipFree(d_partial_sums);
     
-    free(h_norm_partial_sums);
+    free(h_partial_sums);
 
 
     hipStreamDestroy(stream);
+
+    hipFree(sn);hipFree(cs);hipFree(H);hipFree(V0);
+    hipFree(s);hipFree(V);
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }
