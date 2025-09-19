@@ -4,12 +4,12 @@
 #include "hip/hip_runtime.h"
 #include <hip/hip_runtime.h>
 
-__global__ void calculateNorm_kernel(const double* vec, uint N, double *o) {
+__global__ void calculateNorm_kernel(const double* __restrict__ vec, const uint N, double *o) {
     __shared__ double reduction[NORM_BLOCK_SIZE];
 
     unsigned int tid = threadIdx.x;
     unsigned int i = blockIdx.x * blockDim.x + tid;
-    reduction[tid] = (i < N) ? vec[i] * vec[i] : 0.0f;
+    reduction[tid] = (i < N) ? vec[i] * vec[i] : 0.0;
     
     __syncthreads();
 
@@ -29,12 +29,12 @@ double calculateNorm_dcu(const double* vec, double* d_partial_sums, double *h_pa
     dim3 threadsPerBlock(NORM_BLOCK_SIZE); 
     dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
 
-    double total_sum = 0.0f;    
+    double total_sum = 0.0;    
 
     calculateNorm_kernel<<<blocksPerGrid, threadsPerBlock>>>(vec, N, d_partial_sums);
 
 
-    /* Add overlapping by async*/
+    /* TODO(shiver): Overlapping through async-copy*/
     hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(double), hipMemcpyDeviceToHost);
 
     for(int i = 0; i < blocksPerGrid.x; i++) {
@@ -44,12 +44,12 @@ double calculateNorm_dcu(const double* vec, double* d_partial_sums, double *h_pa
     return std::sqrt(total_sum);
 }
 
-__global__ void dotProduct_kernel(const double* x, const double* y, double* o, uint N) {
+__global__ void dotProduct_kernel(const double* __restrict__ x, const double* __restrict__ y, double* o, const uint N) {
     __shared__ double reduction[DOTPRODUCT_BLOCK_SIZE];
 
     unsigned int tid = threadIdx.x;
     unsigned int i = blockIdx.x * blockDim.x + tid;
-    reduction[tid] = (i < N) ? x[i] * y[i] : 0.0f;
+    reduction[tid] = (i < N) ? x[i] * y[i] : 0.0;
     
     __syncthreads();
 
@@ -69,12 +69,12 @@ double dotProduct_dcu(const double* x, const double* y, double* d_partial_sums, 
     dim3 threadsPerBlock(DOTPRODUCT_BLOCK_SIZE); 
     dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
 
-    double total_sum = 0.0f;    
+    double total_sum = 0.0;    
 
     dotProduct_kernel<<<blocksPerGrid, threadsPerBlock>>>(x, y, d_partial_sums, N);
 
 
-    /* Add overlapping by async*/
+    /* TODO(shiver): Overlapping through async-copy*/
     hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(double), hipMemcpyDeviceToHost);
 
     for(int i = 0; i < blocksPerGrid.x; i++) {
@@ -109,7 +109,7 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values
  * We use 'stride' strategy, each thread take care of number of `VEC_THREAD_LABOUR` elements,
  * and each block take care of number of `blockDim.x * VEC_THREAD_LABOUR` elements
  */
-__global__ void daxpy_kernel(double alpha, const double* x, double* y, uint N) {
+__global__ void daxpy_kernel(const double alpha, const double* __restrict__ x, double* y, uint N) {
     int i;
     unsigned int block_st = (blockDim.x * blockIdx.x) * VEC_THREAD_LABOUR;
 
@@ -122,7 +122,7 @@ __global__ void daxpy_kernel(double alpha, const double* x, double* y, uint N) {
     }
 }
 
-void daxpy_dcu(double alpha, const double* x, double* y, uint N) {
+void daxpy_dcu(const double alpha, const double* x, double* y, uint N) {
     dim3 threadsPerBlock(256); 
     dim3 blocksPerGrid((N + (threadsPerBlock.x * VEC_THREAD_LABOUR) - 1) / 
                             (threadsPerBlock.x * VEC_THREAD_LABOUR) );
@@ -130,7 +130,7 @@ void daxpy_dcu(double alpha, const double* x, double* y, uint N) {
     daxpy_kernel<<<blocksPerGrid, threadsPerBlock>>>(alpha, x, y, N);
 }
 
-__global__ void dscal_kernel(double alpha, double* x, uint N) {
+__global__ void dscal_kernel(const double alpha, double* x, uint N) {
     int i;
     unsigned int block_st = (blockDim.x * blockIdx.x) * VEC_THREAD_LABOUR;
 
@@ -202,7 +202,7 @@ void rotation2_dcu(uint Am, double *H, double *cs, double *sn, double *s, uint i
     rotation2_kernel<<<1, 1>>> (Am, H, cs, sn, s, i);
 }
 
-__global__ void dfill_kernel(double *s, double val) {
+__global__ void dfill_kernel(double *s, const double val) {
     s[threadIdx.x] = val;
 }
 
@@ -217,7 +217,7 @@ void dfill_dcu(double *s, double val,int N) {
 
 }
 
-__global__ void solverTri_kernel(int Am, int i, const double* H, double* s) {
+__global__ void solverTri_kernel(const int Am, const int i, const double* __restrict__ H, double* s) {
     // TODO(shiver): Use __shared__ memory store `s`
     // TODO(shiver): Use hipBlas implementation
     
@@ -236,7 +236,7 @@ __global__ void solverTri_kernel(int Am, int i, const double* H, double* s) {
     }
 }
 
-void sovlerTri_dcu(int Am, int i, double *H, double *s) {
+void sovlerTri_dcu(const int Am, const int i, const double *H, double *s) {
     if (i > 32) {
         printf("sovlerTri_dcu for i > 32 Unimplemented");
         exit(1);
@@ -252,5 +252,11 @@ void sovlerTri_dcu(int Am, int i, double *H, double *s) {
 }
 
 void dcopy_dcu(const double* src, double* dst, uint N) {
+    // ============== DEBUG =================
+    // for(int i = 0; i < N; i++) {
+    //     dst[i] = src[i];
+    // }
+    // ============== DEBUG =================
+
     hipMemcpy(dst, src, N * sizeof(double), hipMemcpyDeviceToDevice);
 }

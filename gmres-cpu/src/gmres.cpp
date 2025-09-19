@@ -125,24 +125,22 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     double *V = NULL;
     hipMalloc((void**) &V, (RESTART_TIMES + 1) * N * sizeof(double));
+    hipMemset(V, 0, (RESTART_TIMES + 1) * N * sizeof(double));
 
     double *s = NULL;
-    s = (double*) malloc((RESTART_TIMES + 1) * sizeof(double));
+    s = (double*) calloc((RESTART_TIMES + 1), sizeof(double));
     // hipMalloc((void**) &s, (RESTART_TIMES + 1) * sizeof(double));
 
-    double *V0 = NULL;
-    hipMalloc((void**) &V0, N * sizeof(double));
-
     double *H = NULL;
-    H = (double*) malloc((RESTART_TIMES + 1) * RESTART_TIMES * sizeof(double));
+    H = (double*) calloc((RESTART_TIMES + 1) * RESTART_TIMES, sizeof(double));
     // hipMalloc((void**) &H, (RESTART_TIMES + 1) * RESTART_TIMES * sizeof(double));
 
     double *cs = NULL;
-    cs = (double*) malloc(RESTART_TIMES * sizeof(double));
+    cs = (double*) calloc(RESTART_TIMES, sizeof(double));
     // hipMalloc((void**) &cs, RESTART_TIMES * sizeof(double));
 
     double *sn = NULL;
-    sn = (double*) malloc(RESTART_TIMES * sizeof(double));
+    sn = (double*)calloc(RESTART_TIMES, sizeof(double));
     // hipMalloc((void**) &sn, RESTART_TIMES * sizeof(double));
 
     double H_cpu;
@@ -164,6 +162,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipStreamCreate(&stream);
     
     const int NORM_BLOCKS_PER_GRID = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
+    const int DOTPRODUCT_BLOCKS_PER_GRID = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
 
     uint nrows = A_d -> nrows;
     uint ncols = A_d -> ncols;
@@ -192,6 +191,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMemcpy(d_cols, A_d->cols, nnz * sizeof(uint), hipMemcpyHostToDevice);
     hipMemcpy(d_vals, A_d->vals, nnz * sizeof(double), hipMemcpyHostToDevice);
     hipMemcpy(_d_b, _b, nrows * sizeof(double), hipMemcpyHostToDevice);
+
+    hipMemset(d_r0, 0, nrows * sizeof(double));
+
      
     // auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
     
@@ -218,8 +220,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         alpha = -1.0 / beta;
         dscal_dcu(alpha, d_r0, N);
 
-        hipDeviceSynchronize();
-
         dcopy_dcu(d_r0, V, N);
 
         // 初始化残差向量
@@ -241,16 +241,32 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
             spmv_dcu(d_rows, d_cols, d_vals, V + i * N, d_r0, N);
 
+            // =========== DEBUG ===========
+            // hipDeviceSynchronize();
+            // printf("d_r0: ");
+            // double *h_r0 = NULL;
+            // h_r0 = (double*) malloc(10 * sizeof(double));
+            // hipMemcpy(h_r0, d_r0, 10 * sizeof(double), hipMemcpyDeviceToHost);
+            // for(int i = 0; i < 10; i++) {
+            //     printf("%f ", h_r0[i]);
+            // }
+            // printf("\n");
+            // free(h_r0);
+            // =========== DEBUG ===========
+
             for (k = 0; k <= i; k++)
             {
                 // `dotProduct_dcu` synchronize automatically
                 H[k * RESTART_TIMES + i] = dotProduct_dcu(d_r0, V + k * N, d_partial_sums, h_partial_sums, N);
                 hipDeviceSynchronize();
+                
 
                 alpha = -H[k * RESTART_TIMES + i];
+                // printf("alpha: %f\n", alpha);
+
+
                 daxpy_dcu(alpha, V + N * k, d_r0, N);
             }
-            hipDeviceSynchronize();
 
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0,d_partial_sums, h_partial_sums, N);
 
@@ -270,6 +286,21 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             }
 
         } while (i + 1 < RESTART_TIMES && iteration <= ITERATION_LIMIT);
+
+
+        // *********** DEBUG ***********
+        // std::cout << "First ten elements of s: " <<std::endl;
+        // for(int i = 0; i < 10; i++) {
+        //     printf("%f ", s[i]);
+        // } 
+        // std::cout << std::endl << std::endl;
+
+        // std::cout << "First ten elements of H: " <<std::endl;
+        // for(int i = 0; i < 10; i++) {
+        //     printf("%f ", H[i]);
+        // } 
+        // std::cout << std::endl << std::endl;
+        // ************ DEBUG ********** 
 
         // TODO(Shiver): remove this if plausible
         hipDeviceSynchronize();
@@ -309,7 +340,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipStreamDestroy(stream);
 
-    hipFree(sn);hipFree(cs);hipFree(H);hipFree(V0);
+    hipFree(sn);hipFree(cs);hipFree(H);
     hipFree(s);hipFree(V);
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
