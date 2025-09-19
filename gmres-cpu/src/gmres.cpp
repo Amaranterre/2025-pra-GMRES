@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cassert>
 #include <chrono>
+#include <hipsparse.h>
 #include "sparseMatrix.hpp"
 #include "gmres.hpp"
 #include "dcu_algr.hpp"
@@ -203,13 +204,25 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipEventCreate(&test_stop_event);
     hipEventRecord(test_start_event, 0);
 
+    hipsparseHandle_t hipsparse_handle;
+    hipsparseCreate(&hipsparse_handle);
+
+    // 创建稀疏矩阵描述符 (CSR)
+    hipsparseSpMatDescr_t hipsparse_matA;
+    hipsparseCreateCsr(&hipsparse_matA,
+                       nrows, ncols, nnz,
+                       (void*)d_rows, (void*)d_cols, (void*)d_vals,
+                       HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_32I,
+                       HIPSPARSE_INDEX_BASE_ZERO,
+                       HIP_R_64F);   // 数据类型 double
+
     // 任何对稀疏矩阵的预处理操作，如稀疏矩阵压缩格式转换、非零元数组或向量的精度转换、稀疏矩阵的非零元特征计算等，均需放在计时范围内，相关内存申请和释放除外
 
     /****GMRES计算过程****/
     do
     {
         // ==========外迭代============
-        spmv_dcu(d_rows, d_cols, d_vals, d_x_d, d_r0, N);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
+        spmv_dcu(d_rows, d_cols, d_vals, d_x_d, d_r0, N, ncols, nnz, hipsparse_handle, hipsparse_matA);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
         daxpy_dcu(alpha, _d_b, d_r0, N);
@@ -239,7 +252,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             i++;
             iteration++;
 
-            spmv_dcu(d_rows, d_cols, d_vals, V + i * N, d_r0, N);
+            spmv_dcu(d_rows, d_cols, d_vals, V + i * N, d_r0, N, ncols, nnz, hipsparse_handle, hipsparse_matA);
 
             // =========== DEBUG ===========
             // hipDeviceSynchronize();
@@ -342,6 +355,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipFree(sn);hipFree(cs);hipFree(H);
     hipFree(s);hipFree(V);
+    hipsparseDestroy(hipsparse_handle);
+     hipsparseDestroySpMat(hipsparse_matA);
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }

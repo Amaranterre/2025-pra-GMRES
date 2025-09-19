@@ -18,7 +18,7 @@ AOBJS=$(patsubst $(DIR_SRC)/%.cpp, $(DIR_OBJ)/%.o, $(CPP_SRCS))
 DEPS=$(wildcard $(DIR_INC)/*.hpp)
 
 # 添加库和头文件路径
-LIBS=
+LIBS=-lhipsparse
 INCLUDES= -I./$(DIR_INC)
 
 PROG = gmres

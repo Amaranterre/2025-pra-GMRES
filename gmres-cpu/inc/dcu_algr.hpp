@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cassert>
 #include <chrono>
+#include <hipsparse.h>
 #include "sparseMatrix.hpp"
+
 
 /*
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE
@@ -23,7 +25,8 @@ void dscal_dcu(double alpha, double* x, uint N);
 void daxpy_dcu(double alpha, const double* x, double* y, uint N);
 
 void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values,
-          const double* d_x, double* d_y, uint numRows);
+          const double* d_x, double* d_y, uint numRows, uint numCols, uint nnz, 
+          hipsparseHandle_t handle, hipsparseSpMatDescr_t matA);
 
 double calculateNorm_dcu(const double* vec, double* d_partial_sums, double *h_partial_sums, uint N);
 

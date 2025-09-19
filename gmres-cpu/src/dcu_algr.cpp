@@ -98,10 +98,52 @@ __global__ void spmv_kernel_v1(const uint* rowPtr, const uint* colInd, const dou
 }
 
 void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values,
-          const double* d_x, double* d_y, uint numRows) {
-    dim3 threadsPerBlock(256); 
-    dim3 blocksPerGrid((numRows + threadsPerBlock.x - 1) / threadsPerBlock.x);
-    spmv_kernel_v1<<<blocksPerGrid, threadsPerBlock>>>(d_rowPtr, d_colInd, d_values, d_x, d_y, numRows);
+          const double* d_x, double* d_y, uint numRows, uint numCols, uint nnz, 
+          hipsparseHandle_t handle, hipsparseSpMatDescr_t matA) {
+    // dim3 threadsPerBlock(256); 
+    // dim3 blocksPerGrid((numRows + threadsPerBlock.x - 1) / threadsPerBlock.x);
+    // spmv_kernel_v1<<<blocksPerGrid, threadsPerBlock>>>(d_rowPtr, d_colInd, d_values, d_x, d_y, numRows);
+
+    // 创建稠密向量描述符
+    hipsparseDnVecDescr_t vecX, vecY;
+    hipsparseCreateDnVec(&vecX, numCols, (void*)d_x, HIP_R_64F);
+    hipsparseCreateDnVec(&vecY, numRows, (void*)d_y, HIP_R_64F);
+
+    double alpha = 1.0, beta = 0.0;
+
+    // 查询 buffer 大小
+    size_t bufferSize = 0;
+    void* dBuffer = nullptr;
+    hipsparseSpMV_bufferSize(handle,
+                             HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                             &alpha,
+                             matA,
+                             vecX,
+                             &beta,
+                             vecY,
+                             HIP_R_64F,
+                             HIPSPARSE_MV_ALG_DEFAULT,
+                             &bufferSize);
+
+    hipMalloc(&dBuffer, bufferSize);
+
+    // 真正执行 SpMV
+    hipsparseSpMV(handle,
+                  HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                  &alpha,
+                  matA,
+                  vecX,
+                  &beta,
+                  vecY,
+                  HIP_R_64F,
+                  HIPSPARSE_MV_ALG_DEFAULT,
+                  dBuffer);
+
+    // 释放资源
+    hipFree(dBuffer);
+    hipsparseDestroyDnVec(vecX);
+    hipsparseDestroyDnVec(vecY);
+
 }
 
 #define VEC_THREAD_LABOUR 4
