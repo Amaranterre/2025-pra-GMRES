@@ -8,3 +8,4 @@ gmres
 gmres_time.txt
 
 sparseMatrixSet
+tracing
