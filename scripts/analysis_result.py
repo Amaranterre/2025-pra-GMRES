@@ -33,20 +33,24 @@ def compare_results(ref_results, cur_results, top_n=3):
         if fname not in cur_results:
             continue
         cur = cur_results[fname]
-        # 计算时间差（正数 = 当前更慢，负数 = 当前更快）
-        diff = cur["time_ms"] - ref["time_ms"]
-        ratio = cur["time_ms"] / ref["time_ms"] if ref["time_ms"] > 0 else float("inf")
-        diffs.append((fname, ref["time_ms"], cur["time_ms"], diff, ratio))
+        # 加速比（>1 表示 cur 更快）
+        speedup = ref["time_ms"] / cur["time_ms"] if cur["time_ms"] > 0 else 0
+        improvement = ref["time_ms"] - cur["time_ms"]  # 节省的时间
+        diffs.append((fname, ref["time_ms"], cur["time_ms"], improvement, speedup))
 
-    # 按照差值排序（最差在前）
-    diffs.sort(key=lambda x: x[3], reverse=True)
+    # 按照加速比排序（越大越好）
+    diffs.sort(key=lambda x: x[4])
 
-    print(f"\nTop {top_n} 最差结果（cur 比 ref 更慢）：\n")
-    print(f"{'File':<10} {'Ref_time(ms)':>12} {'Cur_time(ms)':>12} {'Diff(ms)':>10} {'Ratio':>8}")
-    print("-" * 60)
-    for fname, ref_time, cur_time, diff, ratio in diffs[:top_n]:
-        print(f"{fname:<10} {ref_time:12.2f} {cur_time:12.2f} {diff:10.2f} {ratio:8.2f}")
+    print(f"\nTop {top_n} 最佳优化结果（cur 比 ref 更快）：\n")
+    print(f"{'File':<12} {'Ref_time(ms)':>12} {'Cur_time(ms)':>12} {'Saved(ms)':>12} {'Speedup':>10}")
+    print("-" * 65)
+    for fname, ref_time, cur_time, saved, speedup in diffs[:top_n]:
+        print(f"{fname:<12} {ref_time:12.2f} {cur_time:12.2f} {saved:12.2f} {speedup:10.2f}")
 
+    score = 0
+    for _, ref_time, cur_time, _, _ in diffs:
+        score += 1.25 * (1 - cur_time / ref_time)
+    print(f"totoal score: {score}")
 
 
 if __name__ == "__main__":

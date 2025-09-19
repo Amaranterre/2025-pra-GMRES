@@ -273,10 +273,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 H[k * RESTART_TIMES + i] = dotProduct_dcu(d_r0, V + k * N, d_partial_sums, h_partial_sums, N);
                 hipDeviceSynchronize();
                 
-
                 alpha = -H[k * RESTART_TIMES + i];
                 // printf("alpha: %f\n", alpha);
-
 
                 daxpy_dcu(alpha, V + N * k, d_r0, N);
             }
