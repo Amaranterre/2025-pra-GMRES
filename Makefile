@@ -1,35 +1,38 @@
 CXX=hipcc
-
 CXX_CFLAGS=-O2 -w -std=c++14
 CXX_LDFLAGS=
 
-#目录
 DIR_OBJ = gmres-cpu/obj
 DIR_SRC = gmres-cpu/src
 DIR_INC = gmres-cpu/inc
 
-#获取src下所有源文件
-CPP_SRCS = $(wildcard $(DIR_SRC)/*.cpp)
+CPP_SRCS := $(wildcard $(DIR_SRC)/*.cpp)
+# 从主程序中排除 test.cpp
+MAIN_SRCS := $(filter-out $(DIR_SRC)/test.cpp, $(CPP_SRCS))
 
-#目标文件 $(patsubst 原模式， 目标模式， 文件列表)
-AOBJS=$(patsubst $(DIR_SRC)/%.cpp, $(DIR_OBJ)/%.o, $(CPP_SRCS))
+AOBJS := $(patsubst $(DIR_SRC)/%.cpp, $(DIR_OBJ)/%.o, $(MAIN_SRCS))
+DEPS := $(wildcard $(DIR_INC)/*.hpp)
 
-#头文件，依赖文件
-DEPS=$(wildcard $(DIR_INC)/*.hpp)
-
-# 添加库和头文件路径
-LIBS=-lhipsparse
-INCLUDES= -I./$(DIR_INC)
+LIBS = -lhipsparse
+INCLUDES = -I./$(DIR_INC)
 
 PROG = gmres
+TEST = test
 
-$(DIR_OBJ)/%.o:$(DIR_SRC)/%.cpp
+# 默认目标：只生成主程序
+all: $(PROG)
+
+$(DIR_OBJ)/%.o: $(DIR_SRC)/%.cpp
 	@mkdir -p $(DIR_OBJ)
-	$(CXX) -c $(CXX_CFLAGS) $(INCLUDES)  $< -o $@
+	$(CXX) -c $(CXX_CFLAGS) $(INCLUDES) $< -o $@
 
 $(PROG): $(AOBJS)
-	$(CXX) $(CXX_LDFLAGS) $(LIBS) $(INCLUDES)  $^ -o $@
+	$(CXX) $(CXX_CFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
 
-.PHONY:clean
+# 单独生成 test，可执行 make test
+$(TEST): $(DIR_SRC)/test.cpp $(DEPS)
+	$(CXX) $(CXX_CFLAGS) $(INCLUDES) $< -o $@ $(LIBS)
+
+.PHONY: clean
 clean:
-	rm -f $(DIR_OBJ)/*.o $(PROG)
+	rm -f $(DIR_OBJ)/*.o $(PROG) $(TEST)

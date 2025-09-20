@@ -163,6 +163,25 @@ __global__ void daxpy_kernel(const double alpha, const double* __restrict__ x, d
         y[i] += alpha * x[i];
     }
 }
+__global__ void daxpy_kernel_p(const double *alpha, const double* __restrict__ x, double* y, uint N) {
+    int i;
+    unsigned int block_st = (blockDim.x * blockIdx.x) * VEC_THREAD_LABOUR;
+
+    for(
+        i = block_st + threadIdx.x; 
+        i < block_st + blockDim.x * VEC_THREAD_LABOUR && i < N; 
+        i += blockDim.x
+    ) {
+        y[i] += alpha[0] * x[i];
+    }
+}
+
+void daxpy_dcu_p(const double* alpha, const double* x, double *y, uint N) {
+    dim3 threadsPerBlock(256); 
+    dim3 blocksPerGrid((N + (threadsPerBlock.x * VEC_THREAD_LABOUR) - 1) / 
+                            (threadsPerBlock.x * VEC_THREAD_LABOUR) );
+    daxpy_kernel_p<<<blocksPerGrid, threadsPerBlock>>>(alpha, x, y, N);
+}
 
 void daxpy_dcu(const double alpha, const double* x, double* y, uint N) {
     dim3 threadsPerBlock(256); 
@@ -301,4 +320,50 @@ void dcopy_dcu(const double* src, double* dst, uint N) {
     // ============== DEBUG =================
 
     hipMemcpy(dst, src, N * sizeof(double), hipMemcpyDeviceToDevice);
+}
+
+
+__global__ void sum_for_H_kernel(double *vals, double * output_1, double *output_2) {
+    // Unimplemented!
+    
+    // int tid = threadIdx.x;
+    // __shared__ double reduction[NORM_BLOCK_SIZE];
+
+    // for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
+    //     if (tid < s) {
+    //         reduction[tid] += reduction[tid + s];
+    //     }
+    //     __syncthreads();
+    // }
+
+    // if (tid == 0) {
+    //     output_1[blockIdx.x] = reduction[0];
+    // }
+}
+
+void orthogonalize_steps_dcu(
+    double* d_r0, const double* V, 
+    double* d_partial_sums, double* h_partial_sums,
+    double* alphas, double* d_tmp_H, double* h_tmp_H,
+    int N, int steps
+) { 
+    dim3 dotproductThreads(DOTPRODUCT_BLOCK_SIZE); 
+    dim3 dotproductBlocks((N + dotproductThreads.x - 1) / dotproductThreads.x);
+    dim3 dotproductReductionThreads((N + dotproductThreads.x - 1) / dotproductThreads.x);
+
+    dim3 daxpyThreads(256); 
+    dim3 daxpyBlocks((N + (daxpyThreads.x * VEC_THREAD_LABOUR) - 1) / 
+                            (daxpyThreads.x * VEC_THREAD_LABOUR) );
+
+    for (int k = 0; k <= steps; k++) {
+        dotProduct_kernel<<<dotproductBlocks, dotproductThreads>>>(d_r0, V + k * N, d_partial_sums, N);
+        // sum_for_H_kernel<<<1, dotproductReductionThreads>>>(d_partial_sums, -1, d_tmp_H + k, alphas + k);
+        daxpy_kernel_p<<<daxpyBlocks, daxpyThreads>>>(alphas + k, V + N * k, d_r0, N);
+    }
+
+    hipMemcpy(h_tmp_H, d_tmp_H, (steps + 1) * sizeof(double), hipMemcpyDeviceToHost);
+
+    // for (int k = 0; k <= steps; k++) {
+    //     H[k * RESTART_TIMES + steps] = h_tmp_H[k];
+    // }
 }

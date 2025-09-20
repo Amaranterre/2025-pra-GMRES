@@ -177,6 +177,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double *_d_b = NULL;
     double *d_partial_sums = NULL;
     double *h_partial_sums = NULL;
+    double *d_alphas = NULL;
+    double *d_tmp_H = NULL;
+    double *h_tmp_H = NULL;
 
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
     hipMalloc((void **) &d_cols, nnz * sizeof(uint));
@@ -185,7 +188,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void **) &d_r0, nrows * sizeof(double));
     hipMalloc((void **) &_d_b, nrows * sizeof(double));
     hipMalloc((void **) &d_partial_sums, NORM_BLOCKS_PER_GRID * sizeof(double));
-    h_partial_sums = (double*)malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
+    h_partial_sums = (double*) malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
+
+    hipMalloc((void **) &d_alphas, (RESTART_TIMES + 1) * sizeof(double));
+    hipMalloc((void **) &d_tmp_H, (RESTART_TIMES + 1) * sizeof(double));
+    h_tmp_H = (double*) malloc((RESTART_TIMES + 1) * sizeof(double));
+
 
     hipMemcpy(d_x_d, x_d, nrows * sizeof(double), hipMemcpyHostToDevice);
     hipMemcpy(d_rows, A_d->rows, (nrows + 1) * sizeof(uint), hipMemcpyHostToDevice);
@@ -267,17 +275,21 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             // free(h_r0);
             // =========== DEBUG ===========
 
-            for (k = 0; k <= i; k++)
-            {
-                // `dotProduct_dcu` synchronize automatically
-                H[k * RESTART_TIMES + i] = dotProduct_dcu(d_r0, V + k * N, d_partial_sums, h_partial_sums, N);
-                hipDeviceSynchronize();
+            orthogonalize_steps_dcu(
+                d_r0, V, d_partial_sums, h_partial_sums,
+                d_alphas, d_tmp_H, h_tmp_H, N, i
+            );
+            // for (k = 0; k <= i; k++)
+            // {
+            //     // `dotProduct_dcu` synchronize automatically
+            //     H[k * RESTART_TIMES + i] = dotProduct_dcu(d_r0, V + k * N, d_partial_sums, h_partial_sums, N);
+            //     hipDeviceSynchronize();
                 
-                alpha = -H[k * RESTART_TIMES + i];
-                // printf("alpha: %f\n", alpha);
+            //     alpha = -H[k * RESTART_TIMES + i];
+            //     // printf("alpha: %f\n", alpha);
 
-                daxpy_dcu(alpha, V + N * k, d_r0, N);
-            }
+            //     daxpy_dcu(alpha, V + N * k, d_r0, N);
+            // }
 
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0,d_partial_sums, h_partial_sums, N);
 
@@ -354,7 +366,11 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(sn);hipFree(cs);hipFree(H);
     hipFree(s);hipFree(V);
     hipsparseDestroy(hipsparse_handle);
-     hipsparseDestroySpMat(hipsparse_matA);
+    hipsparseDestroySpMat(hipsparse_matA);
+
+    hipFree(d_tmp_H);
+    hipFree(d_alphas);
+    free(h_tmp_H);
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }

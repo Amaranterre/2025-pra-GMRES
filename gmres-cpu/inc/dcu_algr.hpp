@@ -12,6 +12,23 @@
 #include <hipsparse.h>
 #include "sparseMatrix.hpp"
 
+#define GPU_DEV __device__
+#define GPU_KER __global__
+// HIP 的 shuffle 没有 mask 版本（旧 ROCm），用无 mask 版本替代
+#define GPU_SYNCWARP(mask) /* no-op on HIP */
+template<typename T>
+    __device__ inline T SHFL_DOWN(unsigned /*mask*/, T val, int offset) {
+    return __shfl_down(val, offset);
+}
+using warp_mask_t = unsigned;
+static constexpr warp_mask_t FULL_WARP_MASK = 0xffffffffu;
+
+#define WARP_SIZE 64
+
+template<typename T> struct Plus {
+  GPU_DEV inline T operator()(const T& a, const T& b) const { return a + b; }
+  static __host__ __device__ constexpr T identity(){ return T(0); }
+};
 
 /*
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE
@@ -40,4 +57,50 @@ double dotProduct_dcu(const double* x, const double* y, double* d_partial_sums, 
 
 void dfill_dcu(double *s, double val,int N);
 
+void orthogonalize_steps_dcu(
+    double* d_r0, const double* V, 
+    double* d_partial_sums, double* h_partial_sums,
+    double* alphas, double* d_tmp_H, double* h_tmp_H,
+    int N, int steps
+);
+
+
+template<typename T, typename Op> 
+__device__ inline T warp_reduce(T val, Op op) {
+    T other;
+    #pragma unroll
+    for(int offset = WARP_SIZE / 2; offset > 0; offset >>= 1) {
+        other = __shfl_down(FULL_WARP_MASK, val, offset);
+        val =  op(val, other);
+    }
+    // Only lane 0 return final results
+    return val;
+}
+
+template<typename T, typename Op>
+__device__ inline T block_reduce(T val, Op op) {
+    // We assume maxium number of warps inside a block less than 32
+    // Wich means 32 *64 = 1024 threads
+    static __shared__ T s_warp_sum[32];
+
+    int lane = threadIdx.x % WARP_SIZE;
+    int warp_id = threadIdx.x / WARP_SIZE;
+    
+    T acc = Op::identity();
+
+    val = warp_reduce(val, op);
+
+    if(lane == 0) {
+        s_warp_sum[warp_id] = val;
+    }
+
+    val = (threadIdx.x < (blockDim.x + WARP_SIZE -1) / WARP_SIZE ) ? s_warp_sum[threadIdx.x] : Op::identity();
+
+    if(warp_id == 0) {
+        val = warp_reduce(val, op);
+    }
+
+    // Only thread 0 have final results;
+    return val;
+}
 #endif
