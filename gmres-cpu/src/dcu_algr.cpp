@@ -367,3 +367,98 @@ void orthogonalize_steps_dcu(
     //     H[k * RESTART_TIMES + steps] = h_tmp_H[k];
     // }
 }
+
+
+
+__global__ void dotProduct_kernel_v2(const double* __restrict__ x, const double* __restrict__ y, double* output, const uint N) {
+    unsigned int tid = threadIdx.x;
+    unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
+    unsigned int bid = blockIdx.x;
+    
+    double val = block_reduce(g_tid < N ? x[g_tid] * y[g_tid] : 0, Plus<double>());
+
+    if (tid == 0) {
+        output[bid] = val;
+    }
+}
+
+__global__ void dotProduct_reduce_kernel_v2(
+    const double* __restrict__ vals, 
+    double* __restrict__ output, 
+    const uint N
+) {
+    unsigned int tid = threadIdx.x;
+    unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
+    unsigned int bid = blockIdx.x;
+    
+    double val = block_reduce(g_tid < N ? vals[g_tid] : 0, Plus<double>());
+
+    if (tid == 0) {
+        output[bid] = val;
+    }
+}
+
+__global__ void dotProduct_output_kernel(
+    const double* __restrict__ buffer,
+    double* __restrict__ o1, double* __restrict__ o2
+) {
+    *o1 = buffer[0];
+    *o2 = -buffer[0];
+}
+
+/*
+ * buffer: on divice; used to store reduce buffer
+ * o1, o2: o1: output, o2: negative of o2
+ */
+void dotProduct_dcu_v2(
+    const double* __restrict__ x, const double* __restrict__ y, 
+    double * __restrict__ buffer_1, double* __restrict__ buffer_2, 
+    double* o1, double *o2, const uint N
+) {
+    dim3 threads(DOTPRODUCT_BLOCK_SIZE);
+    dim3 blocks(
+        (N + threads.x - 1)  / threads.x
+    );
+    int curN = N;
+
+    // First Dotproduct
+    dotProduct_kernel_v2<<<blocks, threads>>>(x, y, buffer_1, N);
+    
+    // ====================== DEBUG ======================
+    double a;
+    hipMemcpy(&a, buffer_1, sizeof(double), hipMemcpyDeviceToHost);
+    printf("DEBUG: output: %f\n", a);
+
+
+
+    // Then reduce
+    curN = blocks.x;
+    blocks.x =(curN + threads.x - 1) / threads.x;
+
+    double* tmp_p;
+    double* buffer_in = buffer_1;
+    double* buffer_out = buffer_2;
+
+    if (curN == 1) {
+        dotProduct_output_kernel<<<1, 1>>>(buffer_1, o1, o2); 
+        return ;
+    }
+    while(1) {
+        dotProduct_reduce_kernel_v2<<<blocks, threads>>>(buffer_in, buffer_out, curN);
+
+        hipDeviceSynchronize();
+
+        if(blocks.x == 1) {
+            break;
+        }
+
+        tmp_p = buffer_in;
+        buffer_in = buffer_out;
+        buffer_out = tmp_p;
+
+        curN = blocks.x;
+        blocks.x =(curN + threads.x - 1) / threads.x;
+    }
+
+    dotProduct_output_kernel<<<1, 1>>>(buffer_out, o1, o2); 
+}

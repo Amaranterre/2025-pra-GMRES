@@ -64,6 +64,12 @@ void orthogonalize_steps_dcu(
     int N, int steps
 );
 
+void dotProduct_dcu_v2(
+    const double* __restrict__ x, const double* __restrict__ y, 
+    double * __restrict__ buffer_1, double* __restrict__ buffer_2, 
+    double* o1, double *o2, const uint N
+);
+
 
 template<typename T, typename Op> 
 __device__ inline T warp_reduce(T val, Op op) {
@@ -81,7 +87,7 @@ template<typename T, typename Op>
 __device__ inline T block_reduce(T val, Op op) {
     // We assume maxium number of warps inside a block less than 32
     // Wich means 32 *64 = 1024 threads
-    static __shared__ T s_warp_sum[32];
+    __shared__ T s_warp_sum[32];
 
     int lane = threadIdx.x % WARP_SIZE;
     int warp_id = threadIdx.x / WARP_SIZE;
@@ -93,12 +99,13 @@ __device__ inline T block_reduce(T val, Op op) {
     if(lane == 0) {
         s_warp_sum[warp_id] = val;
     }
+    __syncthreads();
 
-    val = (threadIdx.x < (blockDim.x + WARP_SIZE -1) / WARP_SIZE ) ? s_warp_sum[threadIdx.x] : Op::identity();
 
-    if(warp_id == 0) {
+    if(warp_id == 0) {    
+        val = (threadIdx.x < (blockDim.x + WARP_SIZE -1) / WARP_SIZE ) ? s_warp_sum[threadIdx.x] : Op::identity();
         val = warp_reduce(val, op);
-    }
+    } 
 
     // Only thread 0 have final results;
     return val;

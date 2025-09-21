@@ -1,24 +1,23 @@
-#include <iostream>
 #include <hip/hip_runtime.h>
+#include <iostream>
 
 int main() {
-    int deviceCount = 0;
-    hipGetDeviceCount(&deviceCount);
+    int device;
+    hipGetDevice(&device);  // 获取当前设备 ID
 
-    if (deviceCount == 0) {
-        std::cerr << "No HIP devices found." << std::endl;
-        return -1;
-    }
+    hipDeviceProp_t prop;
+    hipGetDeviceProperties(&prop, device);
 
-    hipDeviceProp_t props;
-    hipGetDeviceProperties(&props, 0); // 获取设备 0 的属性
-
-    std::cout << "Device Name: " << props.name << std::endl;
-    std::cout << "Max Shared Memory Per Block: " << props.maxSharedMemoryPerMultiProcessor << " bytes" << std::endl;
-    
-    // 还有一个相关的属性：
-    std::cout << "Max Shared Memory Per Multiprocessor: " << props.maxSharedMemoryPerMultiProcessor << " bytes" << std::endl;
+    std::cout << "Device name: " << prop.name << std::endl;
+    std::cout << "MultiProcessorCount (SM 数量): " << prop.multiProcessorCount << std::endl;
+    std::cout << "Shared Memory per block: " << prop.sharedMemPerBlock << " bytes" << std::endl;
+    std::cout << "Warp size: " << prop.warpSize << std::endl;
+    std::cout << "Max threads per block: " << prop.maxThreadsPerBlock << std::endl;
+    std::cout << "Max threads dim: " 
+              << prop.maxThreadsDim[0] << " x " 
+              << prop.maxThreadsDim[1] << " x " 
+              << prop.maxThreadsDim[2] << std::endl;
+    std::cout << "L2 cache size: " << prop.l2CacheSize << " bytes" << std::endl;
 
     return 0;
 }
-
