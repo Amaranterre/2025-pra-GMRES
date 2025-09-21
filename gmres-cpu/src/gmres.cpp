@@ -16,7 +16,6 @@
 
 using namespace std;
 
-const int RESTART_TIMES = 20;  // 禁止修改
 const double REL_RESID_LIMIT = 1e-6; // 禁止修改
 const int ITERATION_LIMIT = 10000; // 禁止修改
 
@@ -181,6 +180,13 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double *d_tmp_H = NULL;
     double *h_tmp_H = NULL;
 
+    int orth_dp_max_blocks = (N + DOTPRODUCT_BLOCK_SIZE - 1) / DOTPRODUCT_BLOCK_SIZE;
+    double* d_orth_dp_buf1 = NULL;
+    double* d_orth_dp_buf2 = NULL;
+    hipMalloc((void**)&d_orth_dp_buf1, orth_dp_max_blocks * sizeof(double));
+    hipMalloc((void**)&d_orth_dp_buf2, orth_dp_max_blocks * sizeof(double));
+
+
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
     hipMalloc((void **) &d_cols, nnz * sizeof(uint));
     hipMalloc((void **) &d_vals, nnz * sizeof(double));
@@ -276,8 +282,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             // =========== DEBUG ===========
 
             orthogonalize_steps_dcu(
-                d_r0, V, d_partial_sums, h_partial_sums,
-                d_alphas, d_tmp_H, h_tmp_H, N, i
+                d_r0, V, d_orth_dp_buf1, d_orth_dp_buf2,
+                d_alphas, d_tmp_H, h_tmp_H, H, N, i
             );
             // for (k = 0; k <= i; k++)
             // {
@@ -357,7 +363,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_r0);
     hipFree(_d_b);
     hipFree(d_partial_sums);
-    
+    hipFree(d_orth_dp_buf1);
+    hipFree(d_orth_dp_buf2);
+
+
     free(h_partial_sums);
 
 
