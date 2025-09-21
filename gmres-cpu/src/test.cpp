@@ -58,7 +58,7 @@ void TEST_block_reduce() {
 }
 
 void TEST_dotProduct() {
-    uint N = 1 << 8; // 测试 4096 个元素
+    uint N = 1 << 20; // 测试 4096 个元素
     double *h_x = nullptr;
     double *h_y = nullptr;
     double *d_x = nullptr;
@@ -101,14 +101,15 @@ void TEST_dotProduct() {
 
     // 调用 dotProduct_dcu_v2
     dotProduct_dcu_v2(d_x, d_y, d_buf1, d_buf2, d_out1, d_out2, N);
+    hipDeviceSynchronize();
+    fflush(stdout);
 
     // 拷回结果
     double gpu_dot = 0.0;
     hipMemcpy(&gpu_dot, d_out1, sizeof(double), hipMemcpyDeviceToHost);
 
     // 检查正确性
-    double diff = fabs(gpu_dot - ref_dot);
-    printf("CPU: %.6f, GPU: %.6f, diff=%.6e\n", ref_dot, gpu_dot, diff);
+    double diff = fabs(gpu_dot - ref_dot) / gpu_dot;
     assert(diff < 1e-6);
 
     // 释放资源
@@ -125,7 +126,6 @@ void TEST_dotProduct() {
 
 
 int main() {
-
     for(int i = 0; i < 100; i++) {
         TEST_block_reduce();
     }

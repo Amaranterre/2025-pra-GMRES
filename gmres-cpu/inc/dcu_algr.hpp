@@ -76,7 +76,7 @@ __device__ inline T warp_reduce(T val, Op op) {
     T other;
     #pragma unroll
     for(int offset = WARP_SIZE / 2; offset > 0; offset >>= 1) {
-        other = __shfl_down(FULL_WARP_MASK, val, offset);
+        other = __shfl_down(val, offset);
         val =  op(val, other);
     }
     // Only lane 0 return final results
@@ -91,8 +91,8 @@ __device__ inline T block_reduce(T val, Op op) {
 
     int lane = threadIdx.x % WARP_SIZE;
     int warp_id = threadIdx.x / WARP_SIZE;
+
     
-    T acc = Op::identity();
 
     val = warp_reduce(val, op);
 

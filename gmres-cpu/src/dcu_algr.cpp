@@ -427,9 +427,6 @@ void dotProduct_dcu_v2(
     // ====================== DEBUG ======================
     double a;
     hipMemcpy(&a, buffer_1, sizeof(double), hipMemcpyDeviceToHost);
-    printf("DEBUG: output: %f\n", a);
-
-
 
     // Then reduce
     curN = blocks.x;
