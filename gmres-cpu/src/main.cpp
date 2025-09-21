@@ -53,6 +53,11 @@ int main(int argc, char *argv[])
     }
 
     std::cout << "start running gmres" << std::endl;
+
+
+    // Warmup
+    gmres(&A_double, h_x_double, &b_double[0]);
+
     auto res = gmres(&A_double, h_x_double, &b_double[0]); // GMRES算法核心，需重点优化
 
     std::cout << "iters = " << std::get<0>(res) << ", time = "  << std::get<1>(res) << "ms, resid = " << std::get<2>(res) << std::endl;

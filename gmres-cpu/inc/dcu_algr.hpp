@@ -37,6 +37,8 @@ template<typename T> struct Plus {
 const int NORM_BLOCK_SIZE = 256;
 const int DOTPRODUCT_BLOCK_SIZE = 256;
 
+const int RESTART_TIMES = 20;  // 禁止修改
+
 void dscal_dcu(double alpha, double* x, uint N);
 
 void daxpy_dcu(double alpha, const double* x, double* y, uint N);
@@ -59,9 +61,9 @@ void dfill_dcu(double *s, double val,int N);
 
 void orthogonalize_steps_dcu(
     double* d_r0, const double* V, 
-    double* d_partial_sums, double* h_partial_sums,
+    double* dp_buffer_1, double* dp_buffer_2,
     double* alphas, double* d_tmp_H, double* h_tmp_H,
-    int N, int steps
+    double* H, int N, int steps
 );
 
 void dotProduct_dcu_v2(
