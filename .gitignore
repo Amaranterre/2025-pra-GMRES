@@ -3,6 +3,9 @@
 *.err
 *.out
 *.analysis
+hip-prof*.db
+result_*.json
+
 core.*
 
 *.hiptrace.csv
