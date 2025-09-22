@@ -438,8 +438,6 @@ void dotProduct_dcu_v2(
     while(1) {
         dotProduct_reduce_kernel_v2<<<blocks, threads>>>(buffer_in, buffer_out, curN);
 
-        hipDeviceSynchronize();
-
         if(blocks.x == 1) {
             break;
         }
