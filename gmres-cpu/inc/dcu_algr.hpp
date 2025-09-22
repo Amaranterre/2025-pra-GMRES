@@ -112,4 +112,38 @@ __device__ inline T block_reduce(T val, Op op) {
     // Only thread 0 have final results;
     return val;
 }
+
+// block_reduce_256 targeted at block size of 256
+template<typename T, typename Op>
+__device__ inline T block_reduce_256(T val, Op op) {
+    // We assume maxium number of warps inside a block less than 32
+    // Wich means 32 *64 = 1024 threads
+    __shared__ T s_warp_sum[4];
+
+    int lane = threadIdx.x % WARP_SIZE;
+    int warp_id = threadIdx.x / WARP_SIZE;
+    T other;
+
+    
+
+    val = warp_reduce(val, op);
+
+    if(lane == 0) {
+        s_warp_sum[warp_id] = val;
+    }
+    __syncthreads();
+
+    // All in warp 0
+    if (threadIdx.x < 4) {
+        val = s_warp_sum[threadIdx.x];
+
+        #pragma unroll
+        for(int offset = 2; offset > 0; offset >>= 1) {
+            other = __shfl_down(val, offset);
+            val = op(val, other);
+        }
+    }
+
+    return val;
+}
 #endif
