@@ -43,19 +43,19 @@ def compare_results(ref_results, cur_results, top_n=3):
         # 加速比（>1 表示 cur 更快）
         speedup = ref["time_ms"] / cur["time_ms"] if cur["time_ms"] > 0 else 0
         improvement = ref["time_ms"] - cur["time_ms"]  # 节省的时间
-        diffs.append((fname, iters, time_per_iter, "(" + str(M) + ", " + str(N) + ")" , ref["time_ms"], cur["time_ms"], improvement, speedup, score))
+        diffs.append((fname, iters, time_per_iter, "(" + str(M) + ", " + str(N) + ")" , ref["time_ms"], cur["time_ms"], speedup, score))
 
     # 按照加速比排序（由小到大）
     diffs.sort(key=lambda x: x[7])
 
     print(f"\nTop {top_n} 最差优化结果（cur 比 ref 更慢）：\n")
-    print(f"{'File':<12} {'Iters':>10} {'Time per iter(ms)':>20} {'Shape(M,N)':>20} {'Ref_time(ms)':>15} {'Cur_time(ms)':>15} {'Saved(ms)':>15} {'Speedup':>10} {'Score':>10}")
+    print(f"{'File':<12} {'Iters':>10} {'Time per iter(ms)':>20} {'Shape(M,N)':>20} {'Ref_time(ms)':>15} {'Cur_time(ms)':>15} {'Speedup':>10} {'Score':>10}")
     print("-" * 100)
-    for fname, iters, time_per_iter, MN, ref_time, cur_time, saved, speedup, score in diffs[:top_n]:
-        print(f"{fname:<12} {iters:10.2f} {time_per_iter:20.2f} {MN:>20} {ref_time:15.2f} {cur_time:15.2f} {saved:15.2f} {speedup:10.2f} {score:10.2f}")
+    for fname, iters, time_per_iter, MN, ref_time, cur_time, speedup, score in diffs[:top_n]:
+        print(f"{fname:<12} {iters:10.2f} {time_per_iter:20.2f} {MN:>20} {ref_time:15.2f} {cur_time:15.2f}  {speedup:10.2f} {score:10.2f}")
 
     score = 0
-    for _, _, _, _, ref_time, cur_time, _, _, _ in diffs:
+    for _, _, _, _, ref_time, cur_time, _, _ in diffs:
         score += 1.25 * (1 - cur_time / ref_time)
     print(f"totoal score: {score}")
 
