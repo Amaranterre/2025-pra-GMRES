@@ -411,7 +411,7 @@ void dotProduct_dcu_v2(
     int curN = N;
 
     // First Dotproduct
-    dotProduct_kernel_v2<<<blocks, threads>>>(x, y, buffer_1, N);
+    dotProduct_kernel<<<blocks, threads>>>(x, y, buffer_1, N);
 
     // Then reduce
     curN = blocks.x;
