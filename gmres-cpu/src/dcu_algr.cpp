@@ -313,12 +313,6 @@ void sovlerTri_dcu(const int Am, const int i, const double *H, double *s) {
 }
 
 void dcopy_dcu(const double* src, double* dst, uint N) {
-    // ============== DEBUG =================
-    // for(int i = 0; i < N; i++) {
-    //     dst[i] = src[i];
-    // }
-    // ============== DEBUG =================
-
     hipMemcpy(dst, src, N * sizeof(double), hipMemcpyDeviceToDevice);
 }
 
