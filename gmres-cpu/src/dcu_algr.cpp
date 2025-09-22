@@ -412,10 +412,6 @@ void dotProduct_dcu_v2(
 
     // First Dotproduct
     dotProduct_kernel_v2<<<blocks, threads>>>(x, y, buffer_1, N);
-    
-    // ====================== DEBUG ======================
-    double a;
-    hipMemcpy(&a, buffer_1, sizeof(double), hipMemcpyDeviceToHost);
 
     // Then reduce
     curN = blocks.x;
