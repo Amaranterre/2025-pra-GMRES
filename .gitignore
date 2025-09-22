@@ -5,6 +5,9 @@
 *.analysis
 core.*
 
+*.hiptrace.csv
+*.kernel.csv
+
 gmres
 gmres_time.txt
 
