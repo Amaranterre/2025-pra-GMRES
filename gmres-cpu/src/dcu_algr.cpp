@@ -220,16 +220,18 @@ __global__ void daxpy_kernel(const double alpha, const double* __restrict__ x, d
         y[i] += alpha * x[i];
     }
 }
-__global__ void daxpy_kernel_p(const double *alpha, const double* __restrict__ x, double* y, uint N) {
-    int i;
-    unsigned int block_st = (blockDim.x * blockIdx.x) * VEC_THREAD_LABOUR;
+__global__ void daxpy_kernel_p(
+    const double* __restrict__ alpha_p, 
+    const double* __restrict__ x, 
+    double* __restrict__ y, 
+uint N) {
+    double alpha = alpha_p[0];
+    size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = blockDim.x * gridDim.x;
 
-    for(
-        i = block_st + threadIdx.x; 
-        i < block_st + blockDim.x * VEC_THREAD_LABOUR && i < N; 
-        i += blockDim.x
-    ) {
-        y[i] += alpha[0] * x[i];
+    for (size_t i = tid; i < N; i += stride) {
+        // FMA，减少一个寄存器读/写机会
+        y[i] = fma(alpha, x[i], y[i]);
     }
 }
 
@@ -399,8 +401,8 @@ void orthogonalize_steps_dcu(
     double* H, int N, int steps
 ) { 
     dim3 daxpyThreads(256); 
-    dim3 daxpyBlocks((N + (daxpyThreads.x * VEC_THREAD_LABOUR) - 1) / 
-                            (daxpyThreads.x * VEC_THREAD_LABOUR) );
+    dim3 daxpyBlocks(std::min( (int)((N + daxpyThreads.x - 1)/ daxpyThreads.x),  // 基本覆盖
+                      20 * NUM_SM ));
 
     for (int k = 0; k <= steps; k++) {
         dotProduct_dcu_v2(d_r0, V + k * N, dp_buffer_1, dp_buffer_2, d_tmp_H + k, alphas + k, N);

@@ -23,7 +23,9 @@ template<typename T>
 using warp_mask_t = unsigned;
 static constexpr warp_mask_t FULL_WARP_MASK = 0xffffffffu;
 
+// Don't Change !!
 #define WARP_SIZE 64
+#define NUM_SM 120
 
 template<typename T> struct Plus {
   GPU_DEV inline T operator()(const T& a, const T& b) const { return a + b; }
