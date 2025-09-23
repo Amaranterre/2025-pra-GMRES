@@ -45,7 +45,7 @@ void daxpy_dcu(double alpha, const double* x, double* y, uint N);
 
 void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values,
           const double* d_x, double* d_y, uint numRows, uint numCols, uint nnz, 
-          hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY,
+          hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY, void* dBuffer,
           hipsparseHandle_t handle, hipsparseSpMatDescr_t matA);
 
 double calculateNorm_dcu(const double* vec, double* d_partial_sums, double *h_partial_sums, uint N);

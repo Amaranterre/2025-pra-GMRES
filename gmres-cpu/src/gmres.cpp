@@ -212,11 +212,14 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
      
     // auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
     
-    // =======如果已移植为DCU代码，请更换为下列计时==========
-    hipEvent_t test_start_event, test_stop_event;
-    hipEventCreate(&test_start_event);
-    hipEventCreate(&test_stop_event);
-    hipEventRecord(test_start_event, 0);
+    // 创建稀疏矩阵描述符 (CSR)
+    hipsparseSpMatDescr_t hipsparse_matA;
+    hipsparseCreateCsr(&hipsparse_matA,
+                       nrows, ncols, nnz,
+                       (void*)d_rows, (void*)d_cols, (void*)d_vals,
+                       HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_32I,
+                       HIPSPARSE_INDEX_BASE_ZERO,
+                       HIP_R_64F);   // 数据类型 double
 
     hipsparseHandle_t hipsparse_handle;
     hipsparseCreate(&hipsparse_handle);
@@ -229,17 +232,31 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipsparseDnVecDescr_t desc_V[RESTART_TIMES + 1];
     for(int i = 0; i < RESTART_TIMES + 1; i++) {
         hipsparseCreateDnVec(&desc_V[i], ncols, (void*) ( V + i * N), HIP_R_64F);
-
     }
 
-    // 创建稀疏矩阵描述符 (CSR)
-    hipsparseSpMatDescr_t hipsparse_matA;
-    hipsparseCreateCsr(&hipsparse_matA,
-                       nrows, ncols, nnz,
-                       (void*)d_rows, (void*)d_cols, (void*)d_vals,
-                       HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_32I,
-                       HIPSPARSE_INDEX_BASE_ZERO,
-                       HIP_R_64F);   // 数据类型 double
+    double hipsparse_alpha = 1.0, hipsparse_beta = 0.0;
+
+    // 查询 buffer 大小
+    size_t hipsparse_bufferSize = 0;
+    void* hipsparse_dBuffer = nullptr;
+    hipsparseSpMV_bufferSize(hipsparse_handle,
+                             HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                             &hipsparse_alpha,
+                             hipsparse_matA,
+                             desc_d_x_d,
+                             &hipsparse_beta,
+                             desc_d_r0,
+                             HIP_R_64F,
+                             HIPSPARSE_MV_ALG_DEFAULT,
+                             &hipsparse_bufferSize);
+
+    hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
+
+    // =======如果已移植为DCU代码，请更换为下列计时==========
+    hipEvent_t test_start_event, test_stop_event;
+    hipEventCreate(&test_start_event);
+    hipEventCreate(&test_stop_event);
+    hipEventRecord(test_start_event, 0);
 
     // 任何对稀疏矩阵的预处理操作，如稀疏矩阵压缩格式转换、非零元数组或向量的精度转换、稀疏矩阵的非零元特征计算等，均需放在计时范围内，相关内存申请和释放除外
 
@@ -250,7 +267,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         spmv_dcu(
             d_rows, d_cols, d_vals,
             d_x_d, d_r0, N, ncols, nnz, 
-            desc_d_x_d, desc_d_r0,
+            desc_d_x_d, desc_d_r0, hipsparse_dBuffer,
             hipsparse_handle, hipsparse_matA
         );  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
@@ -285,7 +302,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             spmv_dcu(
                 d_rows, d_cols, d_vals, 
                 V + i * N, d_r0, N, ncols, nnz, 
-                desc_V[i], desc_d_r0,
+                desc_V[i], desc_d_r0, hipsparse_dBuffer,
                 hipsparse_handle, hipsparse_matA
             );
 
@@ -406,6 +423,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipFree(d_tmp_H);
     hipFree(d_alphas);
+    hipFree(hipsparse_dBuffer);
     free(h_tmp_H);
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改

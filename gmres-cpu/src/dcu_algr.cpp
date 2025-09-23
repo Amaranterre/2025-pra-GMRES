@@ -184,31 +184,13 @@ __global__ void spmv_kernel_v1(const uint* rowPtr, const uint* colInd, const dou
 
 void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values,
           const double* d_x, double* d_y, uint numRows, uint numCols, uint nnz, 
-          hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY,
+          hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY, void* dBuffer,
           hipsparseHandle_t handle, hipsparseSpMatDescr_t matA) {
     // dim3 threadsPerBlock(256); 
     // dim3 blocksPerGrid((numRows + threadsPerBlock.x - 1) / threadsPerBlock.x);
     // spmv_kernel_v1<<<blocksPerGrid, threadsPerBlock>>>(d_rowPtr, d_colInd, d_values, d_x, d_y, numRows);
 
     double alpha = 1.0, beta = 0.0;
-
-    // 查询 buffer 大小
-    size_t bufferSize = 0;
-    void* dBuffer = nullptr;
-    hipsparseSpMV_bufferSize(handle,
-                             HIPSPARSE_OPERATION_NON_TRANSPOSE,
-                             &alpha,
-                             matA,
-                             vecX,
-                             &beta,
-                             vecY,
-                             HIP_R_64F,
-                             HIPSPARSE_MV_ALG_DEFAULT,
-                             &bufferSize);
-
-    hipMalloc(&dBuffer, bufferSize);
-
-    // 真正执行 SpMV
     hipsparseSpMV(handle,
                   HIPSPARSE_OPERATION_NON_TRANSPOSE,
                   &alpha,
@@ -219,9 +201,6 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values
                   HIP_R_64F,
                   HIPSPARSE_MV_ALG_DEFAULT,
                   dBuffer);
-
-    // 释放资源
-    hipFree(dBuffer);
 }
 
 #define VEC_THREAD_LABOUR 4
