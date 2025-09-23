@@ -3,6 +3,7 @@
 *.err
 *.out
 *.analysis
+*pmc.txt
 hip-prof*.db
 result_*.json
 
