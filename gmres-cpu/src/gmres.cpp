@@ -221,6 +221,17 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipsparseHandle_t hipsparse_handle;
     hipsparseCreate(&hipsparse_handle);
 
+    // Create vector description(used for hipSparse)
+    hipsparseDnVecDescr_t desc_d_x_d, desc_d_r0;
+    hipsparseCreateDnVec(&desc_d_x_d, ncols, (void*)d_x_d, HIP_R_64F);
+    hipsparseCreateDnVec(&desc_d_r0, N, (void*)d_r0, HIP_R_64F);
+
+    hipsparseDnVecDescr_t desc_V[RESTART_TIMES + 1];
+    for(int i = 0; i < RESTART_TIMES + 1; i++) {
+        hipsparseCreateDnVec(&desc_V[i], ncols, (void*) ( V + i * N), HIP_R_64F);
+
+    }
+
     // 创建稀疏矩阵描述符 (CSR)
     hipsparseSpMatDescr_t hipsparse_matA;
     hipsparseCreateCsr(&hipsparse_matA,
@@ -236,7 +247,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     do
     {
         // ==========外迭代============
-        spmv_dcu(d_rows, d_cols, d_vals, d_x_d, d_r0, N, ncols, nnz, hipsparse_handle, hipsparse_matA);  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
+        spmv_dcu(
+            d_rows, d_cols, d_vals,
+            d_x_d, d_r0, N, ncols, nnz, 
+            desc_d_x_d, desc_d_r0,
+            hipsparse_handle, hipsparse_matA
+        );  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
         daxpy_dcu(alpha, _d_b, d_r0, N);
@@ -266,7 +282,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             i++;
             iteration++;
 
-            spmv_dcu(d_rows, d_cols, d_vals, V + i * N, d_r0, N, ncols, nnz, hipsparse_handle, hipsparse_matA);
+            spmv_dcu(
+                d_rows, d_cols, d_vals, 
+                V + i * N, d_r0, N, ncols, nnz, 
+                desc_V[i], desc_d_r0,
+                hipsparse_handle, hipsparse_matA
+            );
 
             // =========== DEBUG ===========
             // hipDeviceSynchronize();
@@ -376,6 +397,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(s);hipFree(V);
     hipsparseDestroy(hipsparse_handle);
     hipsparseDestroySpMat(hipsparse_matA);
+    hipsparseDestroyDnVec(desc_d_x_d);
+    hipsparseDestroyDnVec(desc_d_r0);
+    for(int i = 0; i < RESTART_TIMES + 1; i++) {
+        hipsparseDestroyDnVec(desc_V[i]);
+
+    }
 
     hipFree(d_tmp_H);
     hipFree(d_alphas);
