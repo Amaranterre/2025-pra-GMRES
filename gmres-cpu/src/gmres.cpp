@@ -306,34 +306,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 hipsparse_handle, hipsparse_matA
             );
 
-            // =========== DEBUG ===========
-            // hipDeviceSynchronize();
-            // printf("d_r0: ");
-            // double *h_r0 = NULL;
-            // h_r0 = (double*) malloc(10 * sizeof(double));
-            // hipMemcpy(h_r0, d_r0, 10 * sizeof(double), hipMemcpyDeviceToHost);
-            // for(int i = 0; i < 10; i++) {
-            //     printf("%f ", h_r0[i]);
-            // }
-            // printf("\n");
-            // free(h_r0);
-            // =========== DEBUG ===========
-
             orthogonalize_steps_dcu(
                 d_r0, V, d_orth_dp_buf1, d_orth_dp_buf2,
                 d_alphas, d_tmp_H, h_tmp_H, H, N, i
             );
-            // for (k = 0; k <= i; k++)
-            // {
-            //     // `dotProduct_dcu` synchronize automatically
-            //     H[k * RESTART_TIMES + i] = dotProduct_dcu(d_r0, V + k * N, d_partial_sums, h_partial_sums, N);
-            //     hipDeviceSynchronize();
-                
-            //     alpha = -H[k * RESTART_TIMES + i];
-            //     // printf("alpha: %f\n", alpha);
-
-            //     daxpy_dcu(alpha, V + N * k, d_r0, N);
-            // }
 
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0,d_partial_sums, h_partial_sums, N);
 
@@ -354,24 +330,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
         } while (i + 1 < RESTART_TIMES && iteration <= ITERATION_LIMIT);
 
-
-        // *********** DEBUG ***********
-        // std::cout << "First ten elements of s: " <<std::endl;
-        // for(int i = 0; i < 10; i++) {
-        //     printf("%f ", s[i]);
-        // } 
-        // std::cout << std::endl << std::endl;
-
-        // std::cout << "First ten elements of H: " <<std::endl;
-        // for(int i = 0; i < 10; i++) {
-        //     printf("%f ", H[i]);
-        // } 
-        // std::cout << std::endl << std::endl;
-        // ************ DEBUG ********** 
-
-        // TODO(Shiver): remove this if plausible
-        hipDeviceSynchronize();
-
         // 求解上三角系统
         sovlerTri(RESTART_TIMES, i, H, s);
 
@@ -380,9 +338,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         {
             daxpy_dcu(s[j], V + j * N, d_x_d, N);
         }
-
-        // TODO(Shiver): remove this if plausible
-        hipDeviceSynchronize();
     } while (resid > RESID_LIMIT && iteration <= ITERATION_LIMIT);
 
     // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
