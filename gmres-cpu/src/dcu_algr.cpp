@@ -86,7 +86,7 @@ __global__ void dotProduct_reduce_kernel_v2(
     unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
     unsigned int bid = blockIdx.x;
     
-    double val = block_reduce(g_tid < N ? vals[g_tid] : 0, Plus<double>());
+    double val = block_reduce_256(g_tid < N ? vals[g_tid] : 0, Plus<double>());
 
     if (tid == 0) {
         output[bid] = val;
