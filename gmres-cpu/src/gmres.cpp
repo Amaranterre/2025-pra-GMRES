@@ -200,6 +200,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void **) &d_tmp_H, (RESTART_TIMES + 1) * sizeof(double));
     h_tmp_H = (double*) malloc((RESTART_TIMES + 1) * sizeof(double));
 
+    double* d_s = NULL;
+    hipMalloc((void**) &d_s, (RESTART_TIMES + 1) * sizeof(double));
 
     hipMemcpy(d_x_d, x_d, nrows * sizeof(double), hipMemcpyHostToDevice);
     hipMemcpy(d_rows, A_d->rows, (nrows + 1) * sizeof(uint), hipMemcpyHostToDevice);
@@ -333,11 +335,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         // 求解上三角系统
         sovlerTri(RESTART_TIMES, i, H, s);
 
-        // 更新解
-        for (j = 0; j <= i; j++)
-        {
-            daxpy_dcu(s[j], V + j * N, d_x_d, N);
-        }
+        hipMemcpy(d_s, s, (i + 1) * sizeof(double), hipMemcpyHostToDevice);
+        batched_daxpy_dcu(d_s, V, d_x_d, N, (i + 1));
     } while (resid > RESID_LIMIT && iteration <= ITERATION_LIMIT);
 
     // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
@@ -358,7 +357,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_partial_sums);
     hipFree(d_orth_dp_buf1);
     hipFree(d_orth_dp_buf2);
-
+    hipFree(d_s);
 
     free(h_partial_sums);
 

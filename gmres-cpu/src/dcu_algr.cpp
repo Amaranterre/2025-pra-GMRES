@@ -235,12 +235,44 @@ uint N) {
     }
 }
 
-void daxpy_dcu_p(const double* alpha, const double* x, double *y, uint N) {
-    dim3 threadsPerBlock(256); 
-    dim3 blocksPerGrid((N + (threadsPerBlock.x * VEC_THREAD_LABOUR) - 1) / 
-                            (threadsPerBlock.x * VEC_THREAD_LABOUR) );
-    daxpy_kernel_p<<<blocksPerGrid, threadsPerBlock>>>(alpha, x, y, N);
+__global__ void batched_daxpy_kernel(
+    const double* __restrict__ alphas,
+    const double* __restrict__ mat_x,
+    double *y,
+    uint N, uint col
+) {
+    extern __shared__ double s_alphas[];
+
+    size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = blockDim.x * gridDim.x;
+
+    for(size_t i = 0; i < col; i++) {
+        s_alphas[i] = alphas[i];
+    }
+    __syncthreads();
+
+    double sum = 0;
+    for (size_t i = tid; i < N; i += stride) {
+        sum = 0;
+        for(size_t j = 0; j < col; j++) {
+            sum += s_alphas[j] * mat_x[j * N + i];
+        }
+        y[i] += sum;
+    }
 }
+
+void batched_daxpy_dcu(
+    const double* alphas, 
+    const double* mat_x, 
+    double* y, 
+    uint N, uint col) {
+    dim3 daxpyThreads(256); 
+    dim3 daxpyBlocks(std::min((int)((N + daxpyThreads.x - 1)/ daxpyThreads.x),  // 基本覆盖
+                      20 * NUM_SM ));
+
+    batched_daxpy_kernel<<<daxpyBlocks, daxpyThreads, (RESTART_TIMES + 1)>>>(alphas, mat_x, y, N, col);
+}
+
 
 void daxpy_dcu(const double alpha, const double* x, double* y, uint N) {
     dim3 threadsPerBlock(256); 

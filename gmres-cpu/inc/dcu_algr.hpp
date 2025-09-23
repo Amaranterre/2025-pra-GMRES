@@ -45,6 +45,13 @@ void dscal_dcu(double alpha, double* x, uint N);
 
 void daxpy_dcu(double alpha, const double* x, double* y, uint N);
 
+void batched_daxpy_dcu(
+    const double* alphas, 
+    const double* mat_x, 
+    double* y, 
+    uint N, uint col
+);
+
 void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const double* d_values,
           const double* d_x, double* d_y, uint numRows, uint numCols, uint nnz, 
           hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY, void* dBuffer,
