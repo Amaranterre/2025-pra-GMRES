@@ -314,6 +314,20 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             );
 
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0,d_partial_sums, h_partial_sums, N);
+            
+            // if reach threshold, execute reorthogonalization
+
+
+            // if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
+            //     double u = dotProduct_dcu(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
+            //     daxpy_dcu(u, V + i * N, d_r0, N);
+            //     hipDeviceSynchronize();
+
+            //     for(int k =0; k <= i; ++k) {
+            //         H[k*RESTART_TIMES + i] = H[k*RESTART_TIMES + i] + u;
+            //     }
+            //     H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
+            // }
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
             dscal_dcu(alpha, d_r0, N);
