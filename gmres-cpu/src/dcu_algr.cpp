@@ -363,10 +363,10 @@ __global__ void batched_daxpy_kernel(
     size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = blockDim.x * gridDim.x;
 
-
-    // TODO: each thread take care of one element
-    for(size_t i = 0; i < col; i++) {
-        s_alphas[i] = alphas[i];
+    for(size_t i = threadIdx.x; i < col; i += blockDim.x){
+        if (i < col){
+            s_alphas[i] = alphas[i];
+        }
     }
     __syncthreads();
 
