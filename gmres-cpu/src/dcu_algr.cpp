@@ -104,7 +104,6 @@ __global__ void batched_dotProduct_kernel(
         if (l_tid == 0) {
             batched_o[blockIdx.x + b * gridDim.x] = reduction[0];
         }
-        __syncthreads();
     }
 }
 
@@ -592,12 +591,6 @@ void orthogonalize_steps_dcu(
 
     batched_dotProduct_dcu_v2<T>(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, alphas, N, steps + 1);
     batched_daxpy_dcu<T>(alphas, V, d_r0, N, steps + 1);
-
-    hipMemcpy(h_tmp_H, d_tmp_H, (steps + 1) * sizeof(T), hipMemcpyDeviceToHost);
-
-    for (int k = 0; k <= steps; k++) {
-        H[k * RESTART_TIMES + steps] = static_cast<float>(h_tmp_H[k]);
-    }
 }
 
 // ===================== 显式实例化（可按需增删） =====================

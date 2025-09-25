@@ -258,6 +258,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
 
+    bool H_synced = false;
+
     // =======如果已移植为DCU代码，请更换为下列计时==========
     hipEvent_t test_start_event, test_stop_event;
     hipEventCreate(&test_start_event);
@@ -333,7 +335,14 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
                 double u = dotProduct_dcu<double>(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
                 daxpy_dcu<double>(-u, V + i * N, d_r0, N);
-                hipDeviceSynchronize();
+                
+                // We choose not to write back tensor H immediately after orthodogonalize
+                // in that the hipMemcpy can overlap more kernel.
+                hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
+                for (int k = 0; k <= i; k++) {
+                    H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
+                }
+                H_synced = true;
 
                 for(int k =0; k <= i; ++k) {
                     H[k*RESTART_TIMES + i] = H[k*RESTART_TIMES + i] + u;
@@ -345,6 +354,13 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             dscal_dcu<double>(alpha, d_r0, N);
             dcopy_dcu<double>(d_r0, V + N * (i + 1), N);
 
+            if(!H_synced) {
+                hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
+                for (int k = 0; k <= i; k++) {
+                    H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
+                }
+            }
+
             rotation2(RESTART_TIMES, H, cs, sn, s, i);
             hipDeviceSynchronize();
 
@@ -355,6 +371,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             {
                 break;
             }
+
+            H_synced = false;
 
         } while (i + 1 < RESTART_TIMES && iteration <= ITERATION_LIMIT);
 
