@@ -266,7 +266,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     do
     {
         // ==========外迭代============
-        spmv_dcu(
+        spmv_dcu<double>(
             d_rows, d_cols, d_vals,
             d_x_d, d_r0, N, ncols, nnz, 
             desc_d_x_d, desc_d_r0, hipsparse_dBuffer,
@@ -274,15 +274,15 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         );  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
-        daxpy_dcu(alpha, _d_b, d_r0, N);
+        daxpy_dcu<double>(alpha, _d_b, d_r0, N);
 
         // calculateNorm_dcu synchronize automatically
-        beta = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
+        beta = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
 
         alpha = -1.0 / beta;
-        dscal_dcu(alpha, d_r0, N);
+        dscal_dcu<double>(alpha, d_r0, N);
 
-        dcopy_dcu(d_r0, V, N);
+        dcopy_dcu<double>(d_r0, V, N);
 
         // 初始化残差向量
         // We choose to fill s[1:RESTART_TIMES]
@@ -301,37 +301,37 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             i++;
             iteration++;
 
-            spmv_dcu(
+            spmv_dcu<double>(
                 d_rows, d_cols, d_vals, 
                 V + i * N, d_r0, N, ncols, nnz, 
                 desc_V[i], desc_d_r0, hipsparse_dBuffer,
                 hipsparse_handle, hipsparse_matA
             );
 
-            orthogonalize_steps_dcu(
+            orthogonalize_steps_dcu<double>(
                 d_r0, V, d_orth_dp_buf1, d_orth_dp_buf2,
                 d_alphas, d_tmp_H, h_tmp_H, H, N, i
             );
 
-            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
+            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             
             // if reach threshold, execute reorthogonalization
 
 
             if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
-                double u = dotProduct_dcu(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
-                daxpy_dcu(-u, V + i * N, d_r0, N);
+                double u = dotProduct_dcu<double>(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
+                daxpy_dcu<double>(-u, V + i * N, d_r0, N);
                 hipDeviceSynchronize();
 
                 for(int k =0; k <= i; ++k) {
                     H[k*RESTART_TIMES + i] = H[k*RESTART_TIMES + i] + u;
                 }
-                H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
+                H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             }
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
-            dscal_dcu(alpha, d_r0, N);
-            dcopy_dcu(d_r0, V + N * (i + 1), N);
+            dscal_dcu<double>(alpha, d_r0, N);
+            dcopy_dcu<double>(d_r0, V + N * (i + 1), N);
 
             rotation2(RESTART_TIMES, H, cs, sn, s, i);
             hipDeviceSynchronize();
@@ -350,7 +350,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         sovlerTri(RESTART_TIMES, i, H, s);
 
         hipMemcpy(d_s, s, (i + 1) * sizeof(double), hipMemcpyHostToDevice);
-        batched_daxpy_dcu(d_s, V, d_x_d, N, (i + 1));
+        batched_daxpy_dcu<double>(d_s, V, d_x_d, N, (i + 1));
     } while (resid > RESID_LIMIT && iteration <= ITERATION_LIMIT);
 
     // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
