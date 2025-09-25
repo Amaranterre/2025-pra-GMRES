@@ -511,29 +511,73 @@ void dcopy_dcu(const T* src, T* dst, uint N) {
 }
 
 
-template<typename Q, typename T>
-__global__ void transform_kernel(
-    const Q* __restrict__ src,
-    T* __restrict__ dst,
-    uint len
-) {
-    size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
-    size_t stride = blockDim.x * gridDim.x;
+__global__ void transform_f2d_kernel(const float* __restrict__ src,
+                                     double* __restrict__ dst,
+                                     unsigned int len) {
+    using V4 = float4;
+    const size_t tid    = blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t stride = size_t(blockDim.x) * gridDim.x;
 
-    for (size_t i = tid; i < len; i += stride) {
-        // FMA
-        dst[i] = static_cast<T>(src[i]);
+    const size_t n_vec = len / 4;
+    auto src4 = reinterpret_cast<const V4*>(src);
+
+    for (size_t i = tid; i < n_vec; i += stride) {
+        V4 v = src4[i];
+        size_t base = i * 4;
+        dst[base + 0] = static_cast<double>(v.x);
+        dst[base + 1] = static_cast<double>(v.y);
+        dst[base + 2] = static_cast<double>(v.z);
+        dst[base + 3] = static_cast<double>(v.w);
+    }
+    for (size_t idx = n_vec * 4 + tid; idx < len; idx += stride) {
+        dst[idx] = static_cast<double>(src[idx]);
     }
 }
 
-template<typename Q, typename T>
-void transform_dcu(const Q* src, T* dst, uint len) {
-    dim3 threads(256); 
-    dim3 blocks(std::min((int)((len + threads.x - 1)/ threads.x),
-                              20 * NUM_SM ));
-    
-    transform_kernel<Q, T><<<blocks, threads>>>(src, dst, len);
+// double -> float（读 double2，写 2 个 float）
+__global__ void transform_d2f_kernel(const double* __restrict__ src,
+                                     float* __restrict__ dst,
+                                     unsigned int len) {
+    using V2 = double2;
+    const size_t tid    = blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t stride = size_t(blockDim.x) * gridDim.x;
+
+    const size_t n_vec = len / 2;
+    auto src2 = reinterpret_cast<const V2*>(src);
+
+    for (size_t i = tid; i < n_vec; i += stride) {
+        V2 v = src2[i];
+        size_t base = i * 2;
+        dst[base + 0] = static_cast<float>(v.x);
+        dst[base + 1] = static_cast<float>(v.y);
+    }
+    for (size_t idx = n_vec * 2 + tid; idx < len; idx += stride) {
+        dst[idx] = static_cast<float>(src[idx]);
+    }
 }
+
+// ======================= Launcher =======================
+
+template<typename Q, typename T>
+void transform_dcu(const Q* src, T* dst, unsigned int len) {
+    const int threads = 256;
+
+    auto launch = [&](int vec_width, void(*kernel)(const Q*, T*, unsigned int)) {
+        int blocks = int(( (size_t(len) + threads * size_t(vec_width) - 1 ) / (threads * size_t(vec_width)) ));
+        int maxBlocks = 32 * NUM_SM;
+        if (blocks > maxBlocks) blocks = maxBlocks;
+        kernel<<<blocks, threads>>>(src, dst, len);
+    };
+
+    if constexpr (std::is_same<Q,float>::value && std::is_same<T,double>::value) {
+        launch(4, reinterpret_cast<void(*)(const Q*, T*, unsigned int)>(transform_f2d_kernel));
+    } else if constexpr (std::is_same<Q,double>::value && std::is_same<T,float>::value) {
+        launch(2, reinterpret_cast<void(*)(const Q*, T*, unsigned int)>(transform_d2f_kernel));
+    } else {
+        static_assert(sizeof(Q)==0, "Q and T must be float or double only.");
+    }
+}
+
 
 template<typename T>
 void orthogonalize_steps_dcu(
