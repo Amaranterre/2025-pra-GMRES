@@ -183,8 +183,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     int orth_dp_max_blocks = (N + DOTPRODUCT_BLOCK_SIZE - 1) / DOTPRODUCT_BLOCK_SIZE;
     double* d_orth_dp_buf1 = NULL;
     double* d_orth_dp_buf2 = NULL;
-    hipMalloc((void**)&d_orth_dp_buf1, orth_dp_max_blocks * sizeof(double));
-    hipMalloc((void**)&d_orth_dp_buf2, orth_dp_max_blocks * sizeof(double));
+    hipMalloc((void**)&d_orth_dp_buf1, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(double));
+    hipMalloc((void**)&d_orth_dp_buf2, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(double));
 
 
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
@@ -313,21 +313,21 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 d_alphas, d_tmp_H, h_tmp_H, H, N, i
             );
 
-            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0,d_partial_sums, h_partial_sums, N);
+            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
             
             // if reach threshold, execute reorthogonalization
 
 
-            // if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
-            //     double u = dotProduct_dcu(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
-            //     daxpy_dcu(u, V + i * N, d_r0, N);
-            //     hipDeviceSynchronize();
+            if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
+                double u = dotProduct_dcu(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
+                daxpy_dcu(-u, V + i * N, d_r0, N);
+                hipDeviceSynchronize();
 
-            //     for(int k =0; k <= i; ++k) {
-            //         H[k*RESTART_TIMES + i] = H[k*RESTART_TIMES + i] + u;
-            //     }
-            //     H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
-            // }
+                for(int k =0; k <= i; ++k) {
+                    H[k*RESTART_TIMES + i] = H[k*RESTART_TIMES + i] + u;
+                }
+                H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu(d_r0, d_partial_sums, h_partial_sums, N);
+            }
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
             dscal_dcu(alpha, d_r0, N);
@@ -396,6 +396,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }
+
+int kfsdaaf= 3;
 
 // 此函数仅允许替换更快速的SpMV和Norm计算（不计入成绩），但不得改变精度
 void initialize(SpM<double> *A, double *x, double *b)

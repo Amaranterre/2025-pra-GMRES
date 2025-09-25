@@ -65,6 +65,41 @@ __global__ void dotProduct_kernel(const double* __restrict__ x, const double* __
     }
 }
 
+__global__ void batched_dotProduct_kernel(
+    const double* __restrict__ x,
+    const double* __restrict__ batched_y,
+    double* __restrict__ batched_o,
+    const uint N, const uint nbatch
+) {
+    extern __shared__ double buf[];
+    double* reduction = buf;
+    double* s_x = buf + blockDim.x;
+
+    unsigned int l_tid = threadIdx.x;
+    unsigned int g_tid = blockIdx.x * blockDim.x + l_tid;
+
+    s_x[l_tid] = (g_tid < N) ? x[g_tid] : 0.0;
+    __syncthreads();
+
+
+    for(int b = 0; b < nbatch; b++) {
+        reduction[l_tid] = (g_tid < N) ? s_x[l_tid] * batched_y[g_tid + b * N] : 0.0;        
+        __syncthreads();
+
+        for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
+            if (l_tid < s) {
+                reduction[l_tid] += reduction[l_tid + s];
+            }
+            __syncthreads();
+        }
+
+        if (l_tid == 0) {
+            batched_o[blockIdx.x + b * gridDim.x] = reduction[0];
+        }
+        __syncthreads();    
+    }
+}
+
 __global__ void dotProduct_kernel_v2(const double* __restrict__ x, const double* __restrict__ y, double* output, const uint N) {
     unsigned int tid = threadIdx.x;
     unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
@@ -93,6 +128,27 @@ __global__ void dotProduct_reduce_kernel_v2(
     }
 }
 
+__global__ void batched_dotProduct_reduce_kernel_v2(
+    const double* __restrict__ vals, 
+    double* __restrict__ output, 
+    const uint N, const uint nbatch
+) {
+    unsigned int tid = threadIdx.x;
+    unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
+    unsigned int bid = blockIdx.x;
+    
+    for(int b = 0; b < nbatch; b++) {
+        double val = block_reduce_256(g_tid < N ? vals[g_tid + b * N] : 0, Plus<double>());
+
+        if (tid == 0) {
+            output[bid + b * gridDim.x] = val;
+        }
+
+        // TODO (shiver): Check if this sync is necessary
+        __syncthreads();
+    }
+
+}
 
 __global__ void dotProduct_output_kernel_v2(
     const double* __restrict__ buffer,
@@ -100,6 +156,15 @@ __global__ void dotProduct_output_kernel_v2(
 ) {
     *o1 = buffer[0];
     *o2 = -buffer[0];
+}
+
+__global__ void batched_dotProduct_output_kernel_v2(
+    const double* __restrict__ buffer,
+    double* __restrict__ o1, double* __restrict__ o2
+) {
+    uint tid = threadIdx.x;
+    o1[tid] = buffer[tid];
+    o2[tid] = -buffer[tid];
 }
 
 double dotProduct_dcu(const double* x, const double* y, double* d_partial_sums, double *h_partial_sums, uint N) {
@@ -168,6 +233,58 @@ void dotProduct_dcu_v2(
 
     dotProduct_output_kernel_v2<<<1, 1>>>(buffer_out, o1, o2); 
 }
+
+void batched_dotProduct_dcu_v2(
+    const double* x, 
+    const double* batched_y, 
+    double* batched_buffer_1, double* batched_buffer_2, 
+    double* batched_o1, double* batched_o2, 
+    const uint N, const uint nbatch
+) {
+    assert(nbatch <= MAX_BLOCK_SIZE);
+
+    dim3 threads(DOTPRODUCT_BLOCK_SIZE);
+    dim3 blocks(
+        (N + threads.x - 1)  / threads.x
+    );
+    int curN = N;
+
+    // First Dotproduct
+    batched_dotProduct_kernel<<<blocks, threads, threads.x * 2 * sizeof(double)>>>(x, batched_y, batched_buffer_1, N, nbatch);
+
+    // Then reduce
+    curN = blocks.x;
+    blocks.x =(curN + threads.x - 1) / threads.x;
+
+    double* tmp_p;
+    double* buffer_in = batched_buffer_1;
+    double* buffer_out = batched_buffer_2;
+
+    if (curN == 1) {
+        batched_dotProduct_output_kernel_v2<<<1, nbatch>>>(batched_buffer_1, batched_o1, batched_o2); 
+        return ;
+    }
+
+    while(1) {
+        batched_dotProduct_reduce_kernel_v2<<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
+
+        if(blocks.x == 1) {
+            break;
+        }
+
+        // Switch position; the output will become input in next round
+        tmp_p = buffer_in;
+        buffer_in = buffer_out;
+        buffer_out = tmp_p;
+
+        curN = blocks.x;
+        blocks.x =(curN + threads.x - 1) / threads.x;
+    }
+
+    batched_dotProduct_output_kernel_v2<<<1, nbatch>>>(buffer_out, batched_o1, batched_o2); 
+}
+
+
 
 __global__ void spmv_kernel_v1(const uint* rowPtr, const uint* colInd, const double* values,
           const double* x, double* y, uint numRows) {
@@ -246,6 +363,8 @@ __global__ void batched_daxpy_kernel(
     size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = blockDim.x * gridDim.x;
 
+
+    // TODO: each thread take care of one element
     for(size_t i = 0; i < col; i++) {
         s_alphas[i] = alphas[i];
     }
@@ -428,7 +547,7 @@ __global__ void sum_for_H_kernel(double *vals, double * output_1, double *output
 
 void orthogonalize_steps_dcu(
     double* d_r0, const double* V, 
-    double* dp_buffer_1, double* dp_buffer_2,
+    double* batched_buffer_1, double* batched_buffer_2,
     double* alphas, double* d_tmp_H, double* h_tmp_H,
     double* H, int N, int steps
 ) { 
@@ -436,10 +555,8 @@ void orthogonalize_steps_dcu(
     dim3 daxpyBlocks(std::min( (int)((N + daxpyThreads.x - 1)/ daxpyThreads.x),  // 基本覆盖
                       20 * NUM_SM ));
 
-    for (int k = 0; k <= steps; k++) {
-        dotProduct_dcu_v2(d_r0, V + k * N, dp_buffer_1, dp_buffer_2, d_tmp_H + k, alphas + k, N);
-        daxpy_kernel_p<<<daxpyBlocks, daxpyThreads>>>(alphas + k, V + N * k, d_r0, N);
-    }
+    batched_dotProduct_dcu_v2(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, alphas, N, steps + 1);
+    batched_daxpy_dcu(alphas, V, d_r0, N, steps + 1);
 
     hipMemcpy(h_tmp_H, d_tmp_H, (steps + 1) * sizeof(double), hipMemcpyDeviceToHost);
 

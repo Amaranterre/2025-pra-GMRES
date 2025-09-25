@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cassert>
 #include <chrono>
+#include <cassert>
+
 #include <hipsparse.h>
 #include "sparseMatrix.hpp"
 
@@ -32,12 +34,13 @@ template<typename T> struct Plus {
   static __host__ __device__ constexpr T identity(){ return T(0); }
 };
 
-double REORTHOGONALIZE_THRESHOLD = 0.02;
+const double REORTHOGONALIZE_THRESHOLD = 0.05;
 
 /*
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE
  * be power of 2
  */
+const int MAX_BLOCK_SIZE = 256;
 const int NORM_BLOCK_SIZE = 256;
 const int DOTPRODUCT_BLOCK_SIZE = 256;
 
