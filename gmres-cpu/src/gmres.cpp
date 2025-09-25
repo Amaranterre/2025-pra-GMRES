@@ -19,33 +19,35 @@ using namespace std;
 const double REL_RESID_LIMIT = 1e-6; // 禁止修改
 const int ITERATION_LIMIT = 10000; // 禁止修改
 
-void applyRotation(double &dx, double &dy, double &cs, double &sn)
+template<typename T>
+void applyRotation(T &dx, T &dy, T &cs, T &sn)
 {
-    double temp = cs * dx + sn * dy;
+    T temp = cs * dx + sn * dy;
     dy = (-sn) * dx + cs * dy;
     dx = temp;
 }
 
-void generateRotation(double &dx, double &dy, double &cs, double &sn)
+template<typename T>
+void generateRotation(T &dx, T &dy, T &cs, T &sn)
 {
-    if (dx == double(0))
+    if (dx == T(0))
     {
-        cs = double(0);
-        sn = double(1);
+        cs = T(0);
+        sn = T(1);
     }
     else
     {
-        double scale = fabs(dx) + fabs(dy);
-        double norm = scale * std::sqrt(fabs(dx / scale) * fabs(dx / scale) +
+        T scale = fabs(dx) + fabs(dy);
+        T norm = scale * std::sqrt(fabs(dx / scale) * fabs(dx / scale) +
                                         fabs(dy / scale) * fabs(dy / scale));
-        double alpha = dx / fabs(dx);
+        T alpha = dx / fabs(dx);
         cs = fabs(dx) / norm;
         sn = alpha * dy / norm;
     }
 }
 
-
-void rotation2(uint Am, double *H, double *cs, double *sn, double *s, uint i)
+template<typename T>
+void rotation2(uint Am, T *H, T *cs, T *sn, T *s, uint i)
 {
     for (uint k = 0; k < i; k++)
     {
@@ -129,24 +131,21 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     double *s = NULL;
     s = (double*) calloc((RESTART_TIMES + 1), sizeof(double));
-    // hipMalloc((void**) &s, (RESTART_TIMES + 1) * sizeof(double));
 
     double *H = NULL;
     H = (double*) calloc((RESTART_TIMES + 1) * RESTART_TIMES, sizeof(double));
-    // hipMalloc((void**) &H, (RESTART_TIMES + 1) * RESTART_TIMES * sizeof(double));
 
     double *cs = NULL;
     cs = (double*) calloc(RESTART_TIMES, sizeof(double));
-    // hipMalloc((void**) &cs, RESTART_TIMES * sizeof(double));
 
     double *sn = NULL;
     sn = (double*)calloc(RESTART_TIMES, sizeof(double));
-    // hipMalloc((void**) &sn, RESTART_TIMES * sizeof(double));
 
     double H_cpu;
     double beta_cpu;
 
     double alpha;
+    float f16_alpha;
     
     double beta;
     beta = calculateNorm(_b, N);            // 禁止修改
@@ -176,15 +175,15 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double *_d_b = NULL;
     double *d_partial_sums = NULL;
     double *h_partial_sums = NULL;
-    double *d_alphas = NULL;
-    double *d_tmp_H = NULL;
-    double *h_tmp_H = NULL;
+    float *d_alphas = NULL;
+    float *d_tmp_H = NULL;
+    float *h_tmp_H = NULL;
 
     int orth_dp_max_blocks = (N + DOTPRODUCT_BLOCK_SIZE - 1) / DOTPRODUCT_BLOCK_SIZE;
-    double* d_orth_dp_buf1 = NULL;
-    double* d_orth_dp_buf2 = NULL;
-    hipMalloc((void**)&d_orth_dp_buf1, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(double));
-    hipMalloc((void**)&d_orth_dp_buf2, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(double));
+    float* d_orth_dp_buf1 = NULL;
+    float* d_orth_dp_buf2 = NULL;
+    hipMalloc((void**)&d_orth_dp_buf1, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(float));
+    hipMalloc((void**)&d_orth_dp_buf2, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(float));
 
 
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
@@ -196,9 +195,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void **) &d_partial_sums, NORM_BLOCKS_PER_GRID * sizeof(double));
     h_partial_sums = (double*) malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
 
-    hipMalloc((void **) &d_alphas, (RESTART_TIMES + 1) * sizeof(double));
-    hipMalloc((void **) &d_tmp_H, (RESTART_TIMES + 1) * sizeof(double));
-    h_tmp_H = (double*) malloc((RESTART_TIMES + 1) * sizeof(double));
+    hipMalloc((void **) &d_alphas, (RESTART_TIMES + 1) * sizeof(float));
+    hipMalloc((void **) &d_tmp_H, (RESTART_TIMES + 1) * sizeof(float));
+    h_tmp_H = (float*) malloc((RESTART_TIMES + 1) * sizeof(float));
 
     double* d_s = NULL;
     hipMalloc((void**) &d_s, (RESTART_TIMES + 1) * sizeof(double));
@@ -211,7 +210,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipMemset(d_r0, 0, nrows * sizeof(double));
 
-     
+
+    float* q_d_r0 = NULL;
+    float* q_V = NULL;
+    hipMalloc((void**) &q_d_r0, N * sizeof(float));
+    hipMalloc((void**) &q_V, N * (RESTART_TIMES + 1) * sizeof(float));
+
     // auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
     
     // 创建稀疏矩阵描述符 (CSR)
@@ -308,10 +312,17 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 hipsparse_handle, hipsparse_matA
             );
 
-            orthogonalize_steps_dcu<double>(
-                d_r0, V, d_orth_dp_buf1, d_orth_dp_buf2,
+            transform_dcu<double, float>(d_r0, q_d_r0, N);
+            transform_dcu<double, float>(V, q_V, N * (i + 1));
+
+            orthogonalize_steps_dcu<float>(
+                q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
                 d_alphas, d_tmp_H, h_tmp_H, H, N, i
             );
+
+
+            transform_dcu<float, double>(q_d_r0, d_r0, N);
+            // q_V won't be change, needn't written back
 
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             
@@ -373,6 +384,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_orth_dp_buf2);
     hipFree(d_s);
 
+    hipFree(q_d_r0);
+    hipFree(q_V);
+
     free(h_partial_sums);
 
 
@@ -420,3 +434,6 @@ void initialize(SpM<double> *A, double *x, double *b)
     for (uint i = 0; i < N; i++)
         x[i] = 0.0;
 }
+
+template void rotation2<float >(uint Am, float *H, float *cs, float *sn, float *s, uint i);
+template void rotation2<double>(uint Am, double *H, double *cs, double *sn, double *s, uint i);

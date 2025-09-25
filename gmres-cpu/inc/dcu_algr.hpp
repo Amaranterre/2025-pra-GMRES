@@ -89,7 +89,7 @@ void orthogonalize_steps_dcu(
     T* d_r0, const T* V, 
     T* dp_buffer_1, T* dp_buffer_2,
     T* alphas, T* d_tmp_H, T* h_tmp_H,
-    T* H, int N, int steps
+    double* H, int N, int steps
 );
 
 template<typename T>
@@ -98,6 +98,9 @@ void dotProduct_dcu_v2(
     T * __restrict__ buffer_1, T* __restrict__ buffer_2, 
     T* o1, T *o2, const uint N
 );
+
+template<typename Q, typename T>
+void transform_dcu(const Q* src, T* dst, uint len);
 
 template<typename T, typename Op> 
 __device__ inline T warp_reduce(T val, Op op) {

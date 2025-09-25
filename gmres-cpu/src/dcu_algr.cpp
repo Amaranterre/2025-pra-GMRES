@@ -242,7 +242,6 @@ void batched_dotProduct_dcu_v2(
     const uint N, const uint nbatch
 ) {
     assert(nbatch <= MAX_BLOCK_SIZE);
-
     dim3 threads(DOTPRODUCT_BLOCK_SIZE);
     dim3 blocks((N + threads.x - 1) / threads.x);
     int curN = N;
@@ -511,10 +510,29 @@ void dcopy_dcu(const T* src, T* dst, uint N) {
     hipMemcpy(dst, src, N * sizeof(T), hipMemcpyDeviceToDevice);
 }
 
-template<typename T>
-__global__ void sum_for_H_kernel(T *vals, T * output_1, T *output_2) {
-    // Unimplemented
-    (void)vals; (void)output_1; (void)output_2;
+
+template<typename Q, typename T>
+__global__ void transform_kernel(
+    const Q* __restrict__ src,
+    T* __restrict__ dst,
+    uint len
+) {
+    size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = blockDim.x * gridDim.x;
+
+    for (size_t i = tid; i < len; i += stride) {
+        // FMA
+        dst[i] = static_cast<T>(src[i]);
+    }
+}
+
+template<typename Q, typename T>
+void transform_dcu(const Q* src, T* dst, uint len) {
+    dim3 threads(256); 
+    dim3 blocks(std::min((int)((len + threads.x - 1)/ threads.x),
+                              20 * NUM_SM ));
+    
+    transform_kernel<Q, T><<<blocks, threads>>>(src, dst, len);
 }
 
 template<typename T>
@@ -522,7 +540,7 @@ void orthogonalize_steps_dcu(
     T* d_r0, const T* V, 
     T* batched_buffer_1, T* batched_buffer_2,
     T* alphas, T* d_tmp_H, T* h_tmp_H,
-    T* H, int N, int steps
+    double* H, int N, int steps
 ) { 
     dim3 daxpyThreads(256); 
     dim3 daxpyBlocks(std::min((int)((N + daxpyThreads.x - 1)/ daxpyThreads.x),
@@ -534,7 +552,7 @@ void orthogonalize_steps_dcu(
     hipMemcpy(h_tmp_H, d_tmp_H, (steps + 1) * sizeof(T), hipMemcpyDeviceToHost);
 
     for (int k = 0; k <= steps; k++) {
-        H[k * RESTART_TIMES + steps] = h_tmp_H[k];
+        H[k * RESTART_TIMES + steps] = static_cast<float>(h_tmp_H[k]);
     }
 }
 
@@ -575,5 +593,8 @@ template void sovlerTri_dcu<double>(const int, const int, const double*, double*
 template void dcopy_dcu<float >(const float*,  float*,  uint);
 template void dcopy_dcu<double>(const double*, double*, uint);
 
-template void orthogonalize_steps_dcu<float >(float*,  const float*,  float*,  float*,  float*,  float*,  float*,  float*,  int, int);
+template void orthogonalize_steps_dcu<float >(float*,  const float*,  float*,  float*,  float*,  float*,  float*,  double*,  int, int);
 template void orthogonalize_steps_dcu<double>(double*, const double*, double*, double*, double*, double*, double*, double*, int, int);
+
+template void transform_dcu<float, double>(const float* src, double* dst, uint len);
+template void transform_dcu<double, float>(const double* src, float* dst, uint len);
