@@ -313,7 +313,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             );
 
             transform_dcu<double, float>(d_r0, q_d_r0, N);
-            transform_dcu<double, float>(V, q_V, N * (i + 1));
+            // inner iteration: each iteration produce one new vector, so we just update that one vector.
+            transform_dcu<double, float>(V + i * N, q_V + i * N, N);
 
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,

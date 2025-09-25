@@ -6,6 +6,7 @@
 *pmc.txt
 hip-prof*.db
 result_*.json
+pmc_results_*.txt
 
 core.*
 
