@@ -280,9 +280,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         );  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
-        daxpy_dcu<double>(alpha, _d_b, d_r0, N);
 
-        // calculateNorm_dcu synchronize automatically
+        // TODO (Shiver): Consider fusing
+        daxpy_dcu<double>(alpha, _d_b, d_r0, N);
         beta = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
 
         alpha = -1.0 / beta;
@@ -314,6 +314,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 hipsparse_handle, hipsparse_matA
             );
 
+            // TODO(shiver): Consider fusing
             transform_dcu<double, float>(d_r0, q_d_r0, N);
             // inner iteration: each iteration produce one new vector, so we just update that one vector.
             transform_dcu<double, float>(V + i * N, q_V + i * N, N);
@@ -323,16 +324,17 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 d_alphas, d_tmp_H, h_tmp_H, H, N, i
             );
 
-
+            // TODO(shiver): Consider fusing
             transform_dcu<float, double>(q_d_r0, d_r0, N);
             // q_V won't be change, needn't written back
-
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             
             // if reach threshold, execute reorthogonalization
 
 
+            // Reorthogonoalization [ less frequently ]
             if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
+                // TODO(shiver): consider fusing
                 double u = dotProduct_dcu<double>(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
                 daxpy_dcu<double>(-u, V + i * N, d_r0, N);
                 

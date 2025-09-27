@@ -475,7 +475,6 @@ void dfill_dcu(T *s, T val, int N) {
 
 template<typename T>
 __global__ void solverTri_kernel(const int Am, const int i, const T* __restrict__ H, T* s) {
-    // TODO(shiver): shared mem for s / hipBLAS
     for (int j = i; j >= 0; j--) {
         if (threadIdx.x == 0) {
             s[j] /= H[Am * j + j];
