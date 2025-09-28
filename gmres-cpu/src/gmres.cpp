@@ -324,7 +324,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 d_alphas, d_tmp_H, h_tmp_H, H, N, i
             );
 
-            // TODO(shiver): Consider fusing
+            // TODO(shiver): Consider fusing; High Priority
             transform_dcu<float, double>(q_d_r0, d_r0, N);
             // q_V won't be change, needn't written back
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);

@@ -42,7 +42,9 @@ T calculateNorm_dcu(const T* vec, T* d_partial_sums, T *h_partial_sums, uint N) 
 
     calculateNorm_kernel<T><<<blocksPerGrid, threadsPerBlock>>>(vec, N, d_partial_sums);
 
-    // TODO(shiver): Overlap via async-copy
+    // TODO(shiver): Overlap via async-copy;
+    // TODO(shiver): Optimize reduction
+
     hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(T), hipMemcpyDeviceToHost);
 
     for (int i = 0; i < blocksPerGrid.x; i++) {
