@@ -34,7 +34,7 @@ template<typename T> struct Plus {
   static __host__ __device__ constexpr T identity(){ return T(0); }
 };
 
-const double REORTHOGONALIZE_THRESHOLD = 0.01;
+const double REORTHOGONALIZE_THRESHOLD = 0.7;
 
 /*
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE

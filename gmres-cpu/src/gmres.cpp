@@ -335,20 +335,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             // Reorthogonoalization [ less frequently ]
             if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
                 // TODO(shiver): consider fusing
-                double u = dotProduct_dcu<double>(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
-                daxpy_dcu<double>(-u, V + i * N, d_r0, N);
+                for (int j = 0; j <= i; j++) {
+                    double dot_product = dotProduct_dcu<double>(V + j * N, d_r0, d_partial_sums, h_partial_sums, N);
+                    daxpy_dcu<double>(-dot_product, V + j * N, d_r0, N);
+                    H[j * RESTART_TIMES + i] += dot_product;
+                }
                 
-                // We choose not to write back tensor H immediately after orthodogonalize
-                // in that the hipMemcpy can overlap more kernel.
-                hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
-                for (int k = 0; k <= i; k++) {
-                    H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
-                }
-                H_synced = true;
-
-                for(int k =0; k <= i; ++k) {
-                    H[k*RESTART_TIMES + i] = H[k*RESTART_TIMES + i] + u;
-                }
                 H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             }
 
