@@ -34,7 +34,7 @@ template<typename T> struct Plus {
   static __host__ __device__ constexpr T identity(){ return T(0); }
 };
 
-const double REORTHOGONALIZE_THRESHOLD = 0.01;
+const double REORTHOGONALIZE_THRESHOLD = 0.5;
 
 /*
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE
@@ -88,8 +88,8 @@ template<typename T>
 void orthogonalize_steps_dcu(
     T* d_r0, const T* V, 
     T* dp_buffer_1, T* dp_buffer_2,
-    T* alphas, T* d_tmp_H, T* h_tmp_H,
-    double* H, int N, int steps
+    T* alphas, T* d_tmp_H,
+    int N, int steps
 );
 
 template<typename T>

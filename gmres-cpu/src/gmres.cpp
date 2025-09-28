@@ -177,6 +177,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double *h_partial_sums = NULL;
     float *d_alphas = NULL;
     float *d_tmp_H = NULL;
+    float *d_tmp_H_2 = NULL;
     float *h_tmp_H = NULL;
 
     int orth_dp_max_blocks = (N + DOTPRODUCT_BLOCK_SIZE - 1) / DOTPRODUCT_BLOCK_SIZE;
@@ -197,6 +198,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipMalloc((void **) &d_alphas, (RESTART_TIMES + 1) * sizeof(float));
     hipMalloc((void **) &d_tmp_H, (RESTART_TIMES + 1) * sizeof(float));
+    hipMalloc((void **) &d_tmp_H_2, (RESTART_TIMES + 1) * sizeof(float));
     h_tmp_H = (float*) malloc((RESTART_TIMES + 1) * sizeof(float));
 
     double* d_s = NULL;
@@ -259,6 +261,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
 
     bool H_synced = false;
+    double prev_norm = 0;
 
     // =======如果已移植为DCU代码，请更换为下列计时==========
     hipEvent_t test_start_event, test_stop_event;
@@ -304,8 +307,11 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         }
         do
         {
+            
+
             i++;
             iteration++;
+            H_synced = false;
 
             spmv_dcu<double>(
                 d_rows, d_cols, d_vals, 
@@ -314,6 +320,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 hipsparse_handle, hipsparse_matA
             );
 
+            prev_norm = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
+
             // TODO(shiver): Consider fusing
             transform_dcu<double, float>(d_r0, q_d_r0, N);
             // inner iteration: each iteration produce one new vector, so we just update that one vector.
@@ -321,46 +329,36 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                d_alphas, d_tmp_H, h_tmp_H, H, N, i
+                d_alphas, d_tmp_H, N, i
             );
 
             // TODO(shiver): Consider fusing; High Priority
             transform_dcu<float, double>(q_d_r0, d_r0, N);
+
             // q_V won't be change, needn't written back
             H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             
             // if reach threshold, execute reorthogonalization
-
-
             // Reorthogonoalization [ less frequently ]
-            if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD) {
-                // TODO(shiver): consider fusing
-                double u = dotProduct_dcu<double>(V + i * N, d_r0, d_partial_sums, h_partial_sums, N);
-                daxpy_dcu<double>(-u, V + i * N, d_r0, N);
-                
-                // We choose not to write back tensor H immediately after orthodogonalize
-                // in that the hipMemcpy can overlap more kernel.
-                hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
-                for (int k = 0; k <= i; k++) {
-                    H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
-                }
-                H_synced = true;
+            if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD * prev_norm) {
+                orthogonalize_steps_dcu<float>(
+                    q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
+                    d_alphas, d_tmp_H_2, N, i
+                );
 
-                for(int k =0; k <= i; ++k) {
-                    H[k*RESTART_TIMES + i] = H[k*RESTART_TIMES + i] + u;
-                }
+                daxpy_dcu<float>(1.0, d_alphas, d_tmp_H, i + 1);      
                 H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             }
+
+
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
             dscal_dcu<double>(alpha, d_r0, N);
             dcopy_dcu<double>(d_r0, V + N * (i + 1), N);
 
-            if(!H_synced) {
-                hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
-                for (int k = 0; k <= i; k++) {
-                    H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
-                }
+            hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
+            for (int k = 0; k <= i; k++) {
+                H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
             }
 
             rotation2(RESTART_TIMES, H, cs, sn, s, i);
@@ -368,14 +366,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
             resid = std::abs(s[i + 1]);
             // std::cout << "iteration " << iteration << ", resid = " << resid/init_res << std::endl;
-
             if (resid <= RESID_LIMIT || iteration >= ITERATION_LIMIT)
             {
                 break;
             }
-
-            H_synced = false;
-
         } while (i + 1 < RESTART_TIMES && iteration <= ITERATION_LIMIT);
 
         // 求解上三角系统
@@ -425,9 +419,11 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     }
 
     hipFree(d_tmp_H);
+    hipFree(d_tmp_H_2);
     hipFree(d_alphas);
     hipFree(hipsparse_dBuffer);
     free(h_tmp_H);
+
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }
