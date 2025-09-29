@@ -11,6 +11,22 @@ template<> constexpr hipDataType hip_type_of<float>()  { return HIP_R_32F; }
 template<> constexpr hipDataType hip_type_of<double>() { return HIP_R_64F; }
 
 // ===================== Kernels & Functions (Templated) =====================
+template<typename T>
+__global__ void reduce_kernel_v2(
+    const T* __restrict__ vals, 
+    T* __restrict__ output, 
+    const uint N
+) {
+    unsigned int tid = threadIdx.x;
+    unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
+    unsigned int bid = blockIdx.x;
+
+    T val = block_reduce_256<T>(g_tid < N ? vals[g_tid] : T(0), Plus<T>());
+
+    if (tid == 0) {
+        output[bid] = val;
+    }
+}
 
 template<typename T>
 __global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T *o) {
@@ -34,23 +50,47 @@ __global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T 
 }
 
 template<typename T>
-T calculateNorm_dcu(const T* vec, T* d_partial_sums, T *h_partial_sums, uint N) {
-    dim3 threadsPerBlock(NORM_BLOCK_SIZE); 
-    dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
+T calculateNorm_dcu(
+    const T* vec, 
+    T* buffer_1, 
+    T* buffer_2, 
+    uint N
+) {
+    dim3 threads(NORM_BLOCK_SIZE); 
+    dim3 blocks((N + threads.x - 1) / threads.x);
 
     T total_sum = T(0);
 
-    calculateNorm_kernel<T><<<blocksPerGrid, threadsPerBlock>>>(vec, N, d_partial_sums);
+    calculateNorm_kernel<T><<<blocks, threads>>>(vec, N, buffer_1);
 
-    // TODO(shiver): Overlap via async-copy;
-    // TODO(shiver): Optimize reduction
+    // Then reduce
+    uint curN = blocks.x;
+    blocks.x = (curN + threads.x - 1) / threads.x;
 
-    hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(T), hipMemcpyDeviceToHost);
+    T* tmp_p;
+    T* buffer_in = buffer_1;
+    T* buffer_out = buffer_2;
 
-    for (int i = 0; i < blocksPerGrid.x; i++) {
-        total_sum += h_partial_sums[i];
+    if (curN == 1) {
+        double sum;
+        hipMemcpy(&sum, buffer_in, sizeof(T), hipMemcpyDeviceToHost); 
+        return sqrt(sum);
     }
-    return sqrt(total_sum);
+
+    while (true) {
+        reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
+        if (blocks.x == 1) break;
+
+        // ping-pong
+        tmp_p = buffer_in; buffer_in = buffer_out; buffer_out = tmp_p;
+     
+        curN = blocks.x;
+        blocks.x = (curN + threads.x - 1) / threads.x;
+    }
+
+    double sum;
+    hipMemcpy(&sum, buffer_out, sizeof(T), hipMemcpyDeviceToHost); 
+    return sqrt(sum);
 }
 
 template<typename T>
@@ -116,23 +156,6 @@ __global__ void dotProduct_kernel_v2(const T* __restrict__ x, const T* __restric
     unsigned int bid = blockIdx.x;
 
     T val = block_reduce_256<T>(g_tid < N ? x[g_tid] * y[g_tid] : T(0), Plus<T>());
-
-    if (tid == 0) {
-        output[bid] = val;
-    }
-}
-
-template<typename T>
-__global__ void dotProduct_reduce_kernel_v2(
-    const T* __restrict__ vals, 
-    T* __restrict__ output, 
-    const uint N
-) {
-    unsigned int tid = threadIdx.x;
-    unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
-    unsigned int bid = blockIdx.x;
-
-    T val = block_reduce_256<T>(g_tid < N ? vals[g_tid] : T(0), Plus<T>());
 
     if (tid == 0) {
         output[bid] = val;
@@ -224,7 +247,7 @@ void dotProduct_dcu_v2(
         return;
     }
     while (true) {
-        dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
+        reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
         if (blocks.x == 1) break;
 
         tmp_p = buffer_in; buffer_in = buffer_out; buffer_out = tmp_p;

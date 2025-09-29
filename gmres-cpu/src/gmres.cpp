@@ -186,6 +186,13 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void**)&d_orth_dp_buf1, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(float));
     hipMalloc((void**)&d_orth_dp_buf2, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(float));
 
+    double* f32_norm_buf1 = NULL;
+    double* f32_norm_buf2 = NULL;
+    int norm_max_blocks = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
+    hipMalloc((void**)&f32_norm_buf1, norm_max_blocks * sizeof(float));
+    hipMalloc((void**)&f32_norm_buf2, norm_max_blocks * sizeof(float));
+
+
 
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
     hipMalloc((void **) &d_cols, nnz * sizeof(uint));
@@ -286,7 +293,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
         // TODO (Shiver): Consider fusing
         daxpy_dcu<double>(alpha, _d_b, d_r0, N);
-        beta = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
+        beta = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
 
         alpha = -1.0 / beta;
         dscal_dcu<double>(alpha, d_r0, N);
@@ -318,7 +325,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 hipsparse_handle, hipsparse_matA
             );
 
-            prev_norm = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
+            prev_norm = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
 
             // TODO(shiver): Consider fusing
             transform_dcu<double, float>(d_r0, q_d_r0, N);
@@ -334,7 +341,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             transform_dcu<float, double>(q_d_r0, d_r0, N);
 
             // q_V won't be change, needn't written back
-            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
+            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
             
             // if reach threshold, execute reorthogonalization
             // Reorthogonoalization [ less frequently ]
@@ -345,7 +352,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 );
 
                 daxpy_dcu<float>(1.0, d_alphas, d_tmp_H, i + 1);      
-                H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
+                H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
             }
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
@@ -396,6 +403,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_partial_sums);
     hipFree(d_orth_dp_buf1);
     hipFree(d_orth_dp_buf2);
+    hipFree(f32_norm_buf1);
+    hipFree(f32_norm_buf2);
+
     hipFree(d_s);
 
     hipFree(q_d_r0);
