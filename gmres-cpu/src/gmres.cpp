@@ -362,7 +362,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             }
 
             rotation2(RESTART_TIMES, H, cs, sn, s, i);
-            hipDeviceSynchronize();
 
             resid = std::abs(s[i + 1]);
             // std::cout << "iteration " << iteration << ", resid = " << resid/init_res << std::endl;
