@@ -307,14 +307,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         }
         do
         {
-            
-
             i++;
             iteration++;
             H_synced = false;
 
             spmv_dcu<double>(
-                d_rows, d_cols, d_vals, 
+                d_rows, d_cols, d_vals,
                 V + i * N, d_r0, N, ncols, nnz, 
                 desc_V[i], desc_d_r0, hipsparse_dBuffer,
                 hipsparse_handle, hipsparse_matA
@@ -350,12 +348,14 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, d_partial_sums, h_partial_sums, N);
             }
 
-
-
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
             dscal_dcu<double>(alpha, d_r0, N);
             dcopy_dcu<double>(d_r0, V + N * (i + 1), N);
 
+            /*
+             * TODO (shiver):
+             *   Can we use calculate resid multi-iterations a time? since that, we can reduce times of hipMemcpy.
+             */
             hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
             for (int k = 0; k <= i; k++) {
                 H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
