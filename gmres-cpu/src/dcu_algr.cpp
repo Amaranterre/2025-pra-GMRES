@@ -16,20 +16,12 @@ template<typename T>
 __global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T *o) {
     __shared__ T reduction[NORM_BLOCK_SIZE];
 
-    unsigned int tid = threadIdx.x;
-    unsigned int i = blockIdx.x * blockDim.x + tid;
-    reduction[tid] = (i < N) ? vec[i] * vec[i] : T(0);
-    __syncthreads();
+    unsigned int l_tid = threadIdx.x;
+    unsigned int i = blockIdx.x * blockDim.x + l_tid;
+    T val = block_reduce_256<T>((i < N) ? vec[i] * vec[i] : T(0), Plus<T>());
 
-    for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
-        if (tid < s) {
-            reduction[tid] += reduction[tid + s];
-        }
-        __syncthreads();
-    }
-
-    if (tid == 0) {
-        o[blockIdx.x] = reduction[0];
+    if (l_tid == 0) {
+        o[blockIdx.x] = val;
     }
 }
 
@@ -93,18 +85,10 @@ __global__ void batched_dotProduct_kernel(
     __syncthreads();
 
     for (int b = 0; b < nbatch; b++) {
-        reduction[l_tid] = (g_tid < N) ? s_x[l_tid] * batched_y[g_tid + b * N] : T(0);
-        __syncthreads();
-
-        for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
-            if (l_tid < s) {
-                reduction[l_tid] += reduction[l_tid + s];
-            }
-            __syncthreads();
-        }
+        T val = block_reduce_256<T>(g_tid < N ? s_x[l_tid] * batched_y[g_tid + b * N] : T(0), Plus<T>());
 
         if (l_tid == 0) {
-            batched_o[blockIdx.x + b * gridDim.x] = reduction[0];
+            batched_o[blockIdx.x + b * gridDim.x] = val;
         }
     }
 }
