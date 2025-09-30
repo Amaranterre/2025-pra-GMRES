@@ -3,6 +3,7 @@
 
 #include "hip/hip_runtime.h"
 #include <hip/hip_runtime.h>
+#include <hip/hip_cooperative_groups.h>
 #include <type_traits>
 
 // ---------- hipSPARSE/hip 类型分派 ----------
@@ -44,6 +45,27 @@ T calculateNorm_dcu(const T* vec, T* d_partial_sums, T *h_partial_sums, uint N) 
     }
     return sqrt(total_sum);
 }
+
+
+// template<typename T>
+// T calculateNorm_dcu_v2(const T* vec, T* d_partial_sums, uint N) {
+//     dim3 threadsPerBlock(NORM_BLOCK_SIZE); 
+//     dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
+
+//     T total_sum = T(0);
+
+//     calculateNorm_kernel<T><<<blocksPerGrid, threadsPerBlock>>>(vec, N, d_partial_sums);
+
+//     // TODO(shiver): Overlap via async-copy;
+//     // TODO(shiver): Optimize reduction
+
+//     hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(T), hipMemcpyDeviceToHost);
+
+//     for (int i = 0; i < blocksPerGrid.x; i++) {
+//         total_sum += h_partial_sums[i];
+//     }
+//     return sqrt(total_sum);
+// }
 
 template<typename T>
 __global__ void dotProduct_kernel(const T* __restrict__ x, const T* __restrict__ y, T* o, const uint N) {
@@ -139,6 +161,27 @@ __global__ void batched_dotProduct_reduce_kernel_v2(
             output[bid + b * gridDim.x] = val;
         }
         __syncthreads(); // TODO(shiver): Check necessity
+    }
+}
+
+namespace cg = cooperative_groups;
+
+__device__ float d_global_sum;
+
+template<typename T>
+__global__ void batched_dotProduct_reduce_kernel_atomic(
+    const T* __restrict__ vals, 
+    T* __restrict__ output, 
+    const uint N, const uint nbatch
+) {
+    unsigned int tid = threadIdx.x;
+    unsigned int col = blockDim.x * blockIdx.x + threadIdx.x;
+    unsigned int row = blockIdx.y;
+    
+    T val = block_reduce_256<T>(col < N ? vals[col + row * N] : T(0), Plus<T>());
+    
+    if (tid == 0) {
+        atomicAdd(output + row, val);
     }
 }
 
@@ -249,6 +292,13 @@ void batched_dotProduct_dcu_v2(
     }
 
     while (true) {
+        // // When num of block is too small, we choose atomic add
+        if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
+            blocks.y = nbatch;
+            hipMemset(buffer_out, 0, nbatch * sizeof(T));
+            batched_dotProduct_reduce_kernel_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
+            break;
+        }
         batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
         if (blocks.x == 1) break;
 

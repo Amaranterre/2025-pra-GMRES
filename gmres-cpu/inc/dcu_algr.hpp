@@ -35,7 +35,7 @@ template<typename T> struct Plus {
 };
 
 const double REORTHOGONALIZE_THRESHOLD = 0.5;
-
+const int ATOMIC_REDUCE_THRESHOLD = 4;
 /*
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE
  * be power of 2
