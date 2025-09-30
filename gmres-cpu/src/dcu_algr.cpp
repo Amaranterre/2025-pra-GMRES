@@ -3,6 +3,7 @@
 
 #include "hip/hip_runtime.h"
 #include <hip/hip_runtime.h>
+#include <hip/hip_cooperative_groups.h>
 #include <type_traits>
 
 // ---------- hipSPARSE/hip 类型分派 ----------
@@ -29,23 +30,32 @@ __global__ void reduce_kernel_v2(
 }
 
 template<typename T>
+__global__ void reduce_kernel_v2_atomic(
+    const T* __restrict__ vals, 
+    T* __restrict__ output, 
+    const uint N
+) {
+    unsigned int tid = threadIdx.x;
+    unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
+    unsigned int bid = blockIdx.x;
+
+    T val = block_reduce_256<T>(g_tid < N ? vals[g_tid] : T(0), Plus<T>());
+
+    if (tid == 0) {
+        atomicAdd(output, val);
+    }
+}
+
+template<typename T>
 __global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T *o) {
     __shared__ T reduction[NORM_BLOCK_SIZE];
 
-    unsigned int tid = threadIdx.x;
-    unsigned int i = blockIdx.x * blockDim.x + tid;
-    reduction[tid] = (i < N) ? vec[i] * vec[i] : T(0);
-    __syncthreads();
+    unsigned int l_tid = threadIdx.x;
+    unsigned int i = blockIdx.x * blockDim.x + l_tid;
+    T val = block_reduce_256<T>((i < N) ? vec[i] * vec[i] : T(0), Plus<T>());
 
-    for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
-        if (tid < s) {
-            reduction[tid] += reduction[tid + s];
-        }
-        __syncthreads();
-    }
-
-    if (tid == 0) {
-        o[blockIdx.x] = reduction[0];
+    if (l_tid == 0) {
+        o[blockIdx.x] = val;
     }
 }
 
@@ -72,12 +82,17 @@ T calculateNorm_dcu(
     T* buffer_out = buffer_2;
 
     if (curN == 1) {
-        double sum;
+        T sum;
         hipMemcpy(&sum, buffer_in, sizeof(T), hipMemcpyDeviceToHost); 
         return sqrt(sum);
     }
 
     while (true) {
+        if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
+            hipMemset(buffer_out, 0, 1 * sizeof(T));
+            reduce_kernel_v2_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN);
+            break;
+        }
         reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
         if (blocks.x == 1) break;
 
@@ -88,10 +103,31 @@ T calculateNorm_dcu(
         blocks.x = (curN + threads.x - 1) / threads.x;
     }
 
-    double sum;
+    T sum;
     hipMemcpy(&sum, buffer_out, sizeof(T), hipMemcpyDeviceToHost); 
     return sqrt(sum);
 }
+
+
+// template<typename T>
+// T calculateNorm_dcu_v2(const T* vec, T* d_partial_sums, uint N) {
+//     dim3 threadsPerBlock(NORM_BLOCK_SIZE); 
+//     dim3 blocksPerGrid((N + threadsPerBlock.x - 1) / threadsPerBlock.x);
+
+//     T total_sum = T(0);
+
+//     calculateNorm_kernel<T><<<blocksPerGrid, threadsPerBlock>>>(vec, N, d_partial_sums);
+
+//     // TODO(shiver): Overlap via async-copy;
+//     // TODO(shiver): Optimize reduction
+
+//     hipMemcpy(h_partial_sums, d_partial_sums, blocksPerGrid.x * sizeof(T), hipMemcpyDeviceToHost);
+
+//     for (int i = 0; i < blocksPerGrid.x; i++) {
+//         total_sum += h_partial_sums[i];
+//     }
+//     return sqrt(total_sum);
+// }
 
 template<typename T>
 __global__ void dotProduct_kernel(const T* __restrict__ x, const T* __restrict__ y, T* o, const uint N) {
@@ -133,18 +169,10 @@ __global__ void batched_dotProduct_kernel(
     __syncthreads();
 
     for (int b = 0; b < nbatch; b++) {
-        reduction[l_tid] = (g_tid < N) ? s_x[l_tid] * batched_y[g_tid + b * N] : T(0);
-        __syncthreads();
-
-        for (unsigned int s = blockDim.x / 2; s > 0; s >>= 1) {
-            if (l_tid < s) {
-                reduction[l_tid] += reduction[l_tid + s];
-            }
-            __syncthreads();
-        }
+        T val = block_reduce_256<T>(g_tid < N ? s_x[l_tid] * batched_y[g_tid + b * N] : T(0), Plus<T>());
 
         if (l_tid == 0) {
-            batched_o[blockIdx.x + b * gridDim.x] = reduction[0];
+            batched_o[blockIdx.x + b * gridDim.x] = val;
         }
     }
 }
@@ -178,6 +206,27 @@ __global__ void batched_dotProduct_reduce_kernel_v2(
             output[bid + b * gridDim.x] = val;
         }
         __syncthreads(); // TODO(shiver): Check necessity
+    }
+}
+
+namespace cg = cooperative_groups;
+
+__device__ float d_global_sum;
+
+template<typename T>
+__global__ void batched_dotProduct_reduce_kernel_atomic(
+    const T* __restrict__ vals, 
+    T* __restrict__ output, 
+    const uint N, const uint nbatch
+) {
+    unsigned int tid = threadIdx.x;
+    unsigned int col = blockDim.x * blockIdx.x + threadIdx.x;
+    unsigned int row = blockIdx.y;
+    
+    T val = block_reduce_256<T>(col < N ? vals[col + row * N] : T(0), Plus<T>());
+    
+    if (tid == 0) {
+        atomicAdd(output + row, val);
     }
 }
 
@@ -288,6 +337,13 @@ void batched_dotProduct_dcu_v2(
     }
 
     while (true) {
+        // // When num of block is too small, we choose atomic add
+        if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
+            blocks.y = nbatch;
+            hipMemset(buffer_out, 0, nbatch * sizeof(T));
+            batched_dotProduct_reduce_kernel_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
+            break;
+        }
         batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
         if (blocks.x == 1) break;
 

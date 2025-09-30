@@ -325,24 +325,28 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 hipsparse_handle, hipsparse_matA
             );
 
-            prev_norm = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
+            
 
             // TODO(shiver): Consider fusing
             transform_dcu<double, float>(d_r0, q_d_r0, N);
             // inner iteration: each iteration produce one new vector, so we just update that one vector.
             transform_dcu<double, float>(V + i * N, q_V + i * N, N);
+            
+            prev_norm = calculateNorm_dcu<float>(q_d_r0, (float*) f32_norm_buf1, (float*) f32_norm_buf2, N);
 
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
                 d_alphas, d_tmp_H, N, i
             );
 
+            
+
+            // q_V won't be change, needn't written back
+            H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float*) f32_norm_buf1, (float*) f32_norm_buf2, N);
+            
             // TODO(shiver): Consider fusing; High Priority
             transform_dcu<float, double>(q_d_r0, d_r0, N);
 
-            // q_V won't be change, needn't written back
-            H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
-            
             // if reach threshold, execute reorthogonalization
             // Reorthogonoalization [ less frequently ]
             if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD * prev_norm) {

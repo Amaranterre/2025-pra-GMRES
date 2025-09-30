@@ -10,6 +10,8 @@ pmc_results_*.txt
 
 core.*
 
+hip-prof-*.db-journal
+
 *.hiptrace.csv
 *.kernel.csv
 
