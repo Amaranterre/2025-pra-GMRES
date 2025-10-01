@@ -7,9 +7,9 @@
 #include <type_traits>
 
 // ---------- hipSPARSE/hip 类型分派 ----------
-template<typename T> constexpr rocsparse_datatype hip_type_of();
-template<> constexpr rocsparse_datatype hip_type_of<float>()  { return rocsparse_datatype_f32_r; }
-template<> constexpr rocsparse_datatype hip_type_of<double>() { return rocsparse_datatype_f64_r; }
+template<typename T> constexpr hipDataType hip_type_of();
+template<> constexpr hipDataType hip_type_of<float>()  { return HIP_R_32F; }
+template<> constexpr hipDataType hip_type_of<double>() { return HIP_R_64F; }
 
 // ===================== Kernels & Functions (Templated) =====================
 template<typename T>
@@ -372,25 +372,23 @@ __global__ void spmv_kernel_v1(const uint* rowPtr, const uint* colInd, const T* 
 template<typename T>
 void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
           const T* d_x, T* d_y, uint numRows, uint /*numCols*/, uint /*nnz*/, 
-          rocsparse_dnvec_descr vecX, rocsparse_dnvec_descr vecY, void* dBuffer, size_t buffer_size,
-          rocsparse_handle handle, rocsparse_spmat_descr matA) {
+          hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY, void* dBuffer,
+          hipsparseHandle_t handle, hipsparseSpMatDescr_t matA) {
     // 可切换回自写 kernel：
     // dim3 threadsPerBlock(256); 
     // dim3 blocksPerGrid((numRows + threadsPerBlock.x - 1) / threadsPerBlock.x);
     // spmv_kernel_v1<T><<<blocksPerGrid, threadsPerBlock>>>(d_rowPtr, d_colInd, d_values, d_x, d_y, numRows);
 
     T alpha = T(1), beta = T(0);
-    rocsparse_spmv(handle,
-                  rocsparse_operation_none,
+    hipsparseSpMV(handle,
+                  HIPSPARSE_OPERATION_NON_TRANSPOSE,
                   &alpha,
                   matA,
                   vecX,
                   &beta,
                   vecY,
                   hip_type_of<T>(),
-                  rocsparse_spmv_alg_csr_adaptive,
-                  rocsparse_spmv_stage_compute,
-                  &buffer_size,
+                  HIPSPARSE_MV_ALG_DEFAULT,
                   dBuffer);
 }
 
@@ -688,8 +686,8 @@ template void dotProduct_dcu_v2<double>(const double*, const double*, double*, d
 template void batched_dotProduct_dcu_v2<float >(const float*,  const float*,  float*,  float*,  float*,  float*,  const uint, const uint);
 template void batched_dotProduct_dcu_v2<double>(const double*, const double*, double*, double*, double*, double*, const uint, const uint);
 
-template void spmv_dcu<float >(const uint*, const uint*, const float*,  const float*,  float*,  uint, uint, uint, rocsparse_dnvec_descr, rocsparse_dnvec_descr, void*, size_t, rocsparse_handle, rocsparse_spmat_descr);
-template void spmv_dcu<double>(const uint*, const uint*, const double*, const double*, double*, uint, uint, uint, rocsparse_dnvec_descr, rocsparse_dnvec_descr, void*, size_t, rocsparse_handle, rocsparse_spmat_descr);
+template void spmv_dcu<float >(const uint*, const uint*, const float*,  const float*,  float*,  uint, uint, uint, hipsparseDnVecDescr_t, hipsparseDnVecDescr_t, void*, hipsparseHandle_t, hipsparseSpMatDescr_t);
+template void spmv_dcu<double>(const uint*, const uint*, const double*, const double*, double*, uint, uint, uint, hipsparseDnVecDescr_t, hipsparseDnVecDescr_t, void*, hipsparseHandle_t, hipsparseSpMatDescr_t);
 
 template void daxpy_dcu<float >(const float,  const float*,  float*,  uint);
 template void daxpy_dcu<double>(const double, const double*, double*, uint);

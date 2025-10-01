@@ -17,7 +17,7 @@ TOBJS := $(patsubst $(DIR_SRC)/%.cpp, $(DIR_OBJ)/%.o, $(TEST_SRCS))
 
 DEPS := $(wildcard $(DIR_INC)/*.hpp)
 
-LIBS = -lrocsparse
+LIBS = -lhipsparse
 INCLUDES = -I./$(DIR_INC)
 
 PROG = gmres
