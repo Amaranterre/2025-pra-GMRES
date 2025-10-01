@@ -265,6 +265,17 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                              HIPSPARSE_MV_ALG_DEFAULT,
                              &hipsparse_bufferSize);
 
+    hipsparseSpMV_preprocess(hipsparse_handle,
+                             HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                             &hipsparse_alpha,
+                             hipsparse_matA,
+                             desc_d_x_d,
+                             &hipsparse_beta,
+                             desc_d_r0,
+                             HIP_R_64F,
+                             HIPSPARSE_MV_ALG_DEFAULT,
+                             &hipsparse_bufferSize);
+
     hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
 
     bool H_synced = false;
