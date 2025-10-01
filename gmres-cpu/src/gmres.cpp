@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cassert>
 #include <chrono>
-#include <hipsparse.h>
 #include "sparseMatrix.hpp"
 #include "gmres.hpp"
 #include "dcu_algr.hpp"
@@ -228,25 +227,25 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     // auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
     
     // 创建稀疏矩阵描述符 (CSR)
-    hipsparseSpMatDescr_t hipsparse_matA;
-    hipsparseCreateCsr(&hipsparse_matA,
+    rocsparse_spmat_descr hipsparse_matA;
+    rocsparse_create_csr_descr(&hipsparse_matA,
                        nrows, ncols, nnz,
                        (void*)d_rows, (void*)d_cols, (void*)d_vals,
-                       HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_32I,
-                       HIPSPARSE_INDEX_BASE_ZERO,
-                       HIP_R_64F);   // 数据类型 double
+                       rocsparse_indextype_i32, rocsparse_indextype_i32,
+                       rocsparse_index_base_zero,
+                       rocsparse_datatype_f64_r);   // 数据类型 double
 
-    hipsparseHandle_t hipsparse_handle;
-    hipsparseCreate(&hipsparse_handle);
+    rocsparse_handle hipsparse_handle;
+    rocsparse_create_handle(&hipsparse_handle);
 
     // Create vector description(used for hipSparse)
-    hipsparseDnVecDescr_t desc_d_x_d, desc_d_r0;
-    hipsparseCreateDnVec(&desc_d_x_d, ncols, (void*)d_x_d, HIP_R_64F);
-    hipsparseCreateDnVec(&desc_d_r0, N, (void*)d_r0, HIP_R_64F);
+    rocsparse_dnvec_descr desc_d_x_d, desc_d_r0;
+    rocsparse_create_dnvec_descr(&desc_d_x_d, ncols, (void*)d_x_d, rocsparse_datatype_f64_r);
+    rocsparse_create_dnvec_descr(&desc_d_r0, N, (void*)d_r0, rocsparse_datatype_f64_r);
 
-    hipsparseDnVecDescr_t desc_V[RESTART_TIMES + 1];
+    rocsparse_dnvec_descr desc_V[RESTART_TIMES + 1];
     for(int i = 0; i < RESTART_TIMES + 1; i++) {
-        hipsparseCreateDnVec(&desc_V[i], ncols, (void*) ( V + i * N), HIP_R_64F);
+        rocsparse_create_dnvec_descr(&desc_V[i], ncols, (void*) ( V + i * N), rocsparse_datatype_f64_r);
     }
 
     double hipsparse_alpha = 1.0, hipsparse_beta = 0.0;
@@ -254,16 +253,32 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     // 查询 buffer 大小
     size_t hipsparse_bufferSize = 0;
     void* hipsparse_dBuffer = nullptr;
-    hipsparseSpMV_bufferSize(hipsparse_handle,
-                             HIPSPARSE_OPERATION_NON_TRANSPOSE,
+    rocsparse_spmv(hipsparse_handle,
+                             rocsparse_operation_none,
                              &hipsparse_alpha,
                              hipsparse_matA,
                              desc_d_x_d,
                              &hipsparse_beta,
                              desc_d_r0,
-                             HIP_R_64F,
-                             HIPSPARSE_MV_ALG_DEFAULT,
-                             &hipsparse_bufferSize);
+                             rocsparse_datatype_f64_r,
+                             rocsparse_spmv_alg_csr_adaptive,
+                             rocsparse_spmv_stage_buffer_size,
+                             &hipsparse_bufferSize,
+                             nullptr);
+
+    rocsparse_spmv(hipsparse_handle,
+                             rocsparse_operation_none,
+                             &hipsparse_alpha,
+                             hipsparse_matA,
+                             desc_d_x_d,
+                             &hipsparse_beta,
+                             desc_d_r0,
+                             rocsparse_datatype_f64_r,
+                             rocsparse_spmv_alg_csr_adaptive,
+                             rocsparse_spmv_stage_preprocess,
+                             &hipsparse_bufferSize,
+                             hipsparse_dBuffer);
+
 
     hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
 
@@ -285,7 +300,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         spmv_dcu<double>(
             d_rows, d_cols, d_vals,
             d_x_d, d_r0, N, ncols, nnz, 
-            desc_d_x_d, desc_d_r0, hipsparse_dBuffer,
+            desc_d_x_d, desc_d_r0, hipsparse_dBuffer, hipsparse_bufferSize,
             hipsparse_handle, hipsparse_matA
         );  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
@@ -321,7 +336,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             spmv_dcu<double>(
                 d_rows, d_cols, d_vals,
                 V + i * N, d_r0, N, ncols, nnz, 
-                desc_V[i], desc_d_r0, hipsparse_dBuffer,
+                desc_V[i], desc_d_r0, hipsparse_dBuffer, hipsparse_bufferSize,
                 hipsparse_handle, hipsparse_matA
             );
 
@@ -422,12 +437,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipFree(sn);hipFree(cs);hipFree(H);
     hipFree(s);hipFree(V);
-    hipsparseDestroy(hipsparse_handle);
-    hipsparseDestroySpMat(hipsparse_matA);
-    hipsparseDestroyDnVec(desc_d_x_d);
-    hipsparseDestroyDnVec(desc_d_r0);
+    rocsparse_destroy_handle(hipsparse_handle);
+    rocsparse_destroy_spmat_descr(hipsparse_matA);
+    rocsparse_destroy_dnvec_descr(desc_d_x_d);
+    rocsparse_destroy_dnvec_descr(desc_d_r0);
     for(int i = 0; i < RESTART_TIMES + 1; i++) {
-        hipsparseDestroyDnVec(desc_V[i]);
+        rocsparse_destroy_dnvec_descr(desc_V[i]);
 
     }
 

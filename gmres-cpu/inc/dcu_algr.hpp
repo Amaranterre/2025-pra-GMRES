@@ -11,7 +11,7 @@
 #include <chrono>
 #include <cassert>
 
-#include <hipsparse.h>
+#include <rocsparse/rocsparse.h>
 #include "sparseMatrix.hpp"
 
 #define GPU_DEV __device__
@@ -63,8 +63,8 @@ void batched_daxpy_dcu(
 template<typename T>
 void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
           const T* d_x, T* d_y, uint numRows, uint numCols, uint nnz, 
-          hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY, void* dBuffer,
-          hipsparseHandle_t handle, hipsparseSpMatDescr_t matA);
+          rocsparse_dnvec_descr vecX, rocsparse_dnvec_descr vecY, void* dBuffer, size_t buffer_size,
+          rocsparse_handle handle, rocsparse_spmat_descr matA);
 
 template<typename T>
 T calculateNorm_dcu(const T* vec, T* d_partial_sums, T *h_partial_sums, uint N);
