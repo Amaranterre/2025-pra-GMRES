@@ -44,6 +44,8 @@ const int MAX_BLOCK_SIZE = 256;
 const int NORM_BLOCK_SIZE = 256;
 const int DOTPRODUCT_BLOCK_SIZE = 256;
 
+const int GROUP_SIZE = 2;
+
 const int RESTART_TIMES = 20;  // 禁止修改
 
 template<typename T>
@@ -67,7 +69,7 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
           hipsparseHandle_t handle, hipsparseSpMatDescr_t matA);
 
 template<typename T>
-T calculateNorm_dcu(const T* vec, T* d_partial_sums, T *h_partial_sums, uint N);
+void calculateNorm_dcu(const T* vec, T* d_buffer_1, T *d_buffer_2, T* d_output, uint N);
 
 template<typename T>
 void rotation2_dcu(uint Am, T *H, T *cs, T *sn, T *s, uint i);
@@ -101,6 +103,12 @@ void dotProduct_dcu_v2(
 
 template<typename Q, typename T>
 void transform_dcu(const Q* src, T* dst, uint len);
+
+template<typename T>
+void d_divide_dcu(
+    const T* alpha_p, 
+    T* vec, 
+    uint N);
 
 template<typename T, typename Op> 
 __device__ inline T warp_reduce(T val, Op op) {
