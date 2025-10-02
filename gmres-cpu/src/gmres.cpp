@@ -126,8 +126,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     const uint N = A_d->nrows;
 
     double *V = NULL;
-    hipMalloc((void**) &V, (RESTART_TIMES + 1) * N * sizeof(double));
-    hipMemset(V, 0, (RESTART_TIMES + 1) * N * sizeof(double));
+    hipMalloc((void**) &V, (RESTART_TIMES + 2) * N * sizeof(double));
+    hipMemset(V, 0, (RESTART_TIMES + 2) * N * sizeof(double));
 
     double *s = NULL;
     s = (double*) calloc((RESTART_TIMES + 1), sizeof(double));
@@ -186,11 +186,11 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void**)&d_orth_dp_buf1, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(float));
     hipMalloc((void**)&d_orth_dp_buf2, orth_dp_max_blocks * (RESTART_TIMES + 1) * sizeof(float));
 
-    double* f32_norm_buf1 = NULL;
-    double* f32_norm_buf2 = NULL;
+    double* f64_norm_buf1 = NULL;
+    double* f64_norm_buf2 = NULL;
     int norm_max_blocks = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
-    hipMalloc((void**)&f32_norm_buf1, norm_max_blocks * sizeof(float));
-    hipMalloc((void**)&f32_norm_buf2, norm_max_blocks * sizeof(float));
+    hipMalloc((void**)&f64_norm_buf1, norm_max_blocks * sizeof(double));
+    hipMalloc((void**)&f64_norm_buf2, norm_max_blocks * sizeof(double));
 
 
 
@@ -223,7 +223,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     float* q_d_r0 = NULL;
     float* q_V = NULL;
     hipMalloc((void**) &q_d_r0, N * sizeof(float));
-    hipMalloc((void**) &q_V, N * (RESTART_TIMES + 1) * sizeof(float));
+    hipMalloc((void**) &q_V, N * (RESTART_TIMES + 2) * sizeof(float));
 
     // auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
     
@@ -244,8 +244,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipsparseCreateDnVec(&desc_d_x_d, ncols, (void*)d_x_d, HIP_R_64F);
     hipsparseCreateDnVec(&desc_d_r0, N, (void*)d_r0, HIP_R_64F);
 
-    hipsparseDnVecDescr_t desc_V[RESTART_TIMES + 1];
-    for(int i = 0; i < RESTART_TIMES + 1; i++) {
+    hipsparseDnVecDescr_t desc_V[RESTART_TIMES + 2];
+
+    for(int i = 0; i < RESTART_TIMES + 2; i++) {
         hipsparseCreateDnVec(&desc_V[i], ncols, (void*) ( V + i * N), HIP_R_64F);
     }
 
@@ -295,21 +296,19 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         // ==========外迭代============
         spmv_dcu<double>(
             d_rows, d_cols, d_vals,
-            d_x_d, d_r0, N, ncols, nnz, 
-            desc_d_x_d, desc_d_r0, hipsparse_dBuffer,
+            d_x_d, V, N, ncols, nnz, 
+            desc_d_x_d, desc_V[0], hipsparse_dBuffer,
             hipsparse_handle, hipsparse_matA
         );  // 不可修改此步操作中相关数据的存储精度和SpMV计算精度
 
         alpha = -1.0;
 
         // TODO (Shiver): Consider fusing
-        daxpy_dcu<double>(alpha, _d_b, d_r0, N);
-        beta = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
+        daxpy_dcu<double>(alpha, _d_b, V, N);
+        beta = calculateNorm_dcu<double>(V, f64_norm_buf1, f64_norm_buf2, N);
 
         alpha = -1.0 / beta;
-        dscal_dcu<double>(alpha, d_r0, N);
-
-        dcopy_dcu<double>(d_r0, V, N);
+        dscal_dcu<double>(alpha, V, N);
 
         // 初始化残差向量
         // We choose to fill s[1:RESTART_TIMES]
@@ -329,10 +328,14 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             iteration++;
             H_synced = false;
 
+            // We use V + (i + 1) * N as new d_r0, so we can save multiple copy operations
+            double* const d_r0 = V + (i + 1) * N;
+            float* const q_d_r0 = q_V + (i + 1) * N;
+
             spmv_dcu<double>(
                 d_rows, d_cols, d_vals,
                 V + i * N, d_r0, N, ncols, nnz, 
-                desc_V[i], desc_d_r0, hipsparse_dBuffer,
+                desc_V[i], desc_V[i + 1], hipsparse_dBuffer,
                 hipsparse_handle, hipsparse_matA
             );
 
@@ -340,10 +343,11 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
             // TODO(shiver): Consider fusing
             transform_dcu<double, float>(d_r0, q_d_r0, N);
-            // inner iteration: each iteration produce one new vector, so we just update that one vector.
-            transform_dcu<double, float>(V + i * N, q_V + i * N, N);
+            if(i == 0) {
+                transform_dcu<double, float>(V + i * N, q_V + i * N, N);
+            }
             
-            prev_norm = calculateNorm_dcu<float>(q_d_r0, (float*) f32_norm_buf1, (float*) f32_norm_buf2, N);
+            prev_norm = calculateNorm_dcu<float>(q_d_r0, (float*) f64_norm_buf1, (float*) f64_norm_buf2, N);
 
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
@@ -353,10 +357,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             
 
             // q_V won't be change, needn't written back
-            H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float*) f32_norm_buf1, (float*) f32_norm_buf2, N);
-            
-            // TODO(shiver): Consider fusing; High Priority
-            transform_dcu<float, double>(q_d_r0, d_r0, N);
+            H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float*) f64_norm_buf1, (float*) f64_norm_buf2, N);
+
+
 
             // if reach threshold, execute reorthogonalization
             // Reorthogonoalization [ less frequently ]
@@ -367,12 +370,14 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 );
 
                 daxpy_dcu<float>(1.0, d_alphas, d_tmp_H, i + 1);      
-                H[(i + 1) * RESTART_TIMES + i] = calculateNorm_dcu<double>(d_r0, f32_norm_buf1, f32_norm_buf2, N);
+                H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float* ) f64_norm_buf1, (float* ) f64_norm_buf2, N);
             }
 
             alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
-            dscal_dcu<double>(alpha, d_r0, N);
-            dcopy_dcu<double>(d_r0, V + N * (i + 1), N);
+            dscal_dcu<float>((float) alpha, q_d_r0, N);
+
+            // TODO(shiver): Consider fusing; High Priority
+            transform_dcu<float, double>(q_d_r0, d_r0, N);
 
             /*
              * TODO (shiver):
@@ -418,8 +423,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_partial_sums);
     hipFree(d_orth_dp_buf1);
     hipFree(d_orth_dp_buf2);
-    hipFree(f32_norm_buf1);
-    hipFree(f32_norm_buf2);
+    hipFree(f64_norm_buf1);
+    hipFree(f64_norm_buf2);
 
     hipFree(d_s);
 
