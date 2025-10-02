@@ -44,7 +44,7 @@ const int MAX_BLOCK_SIZE = 256;
 const int NORM_BLOCK_SIZE = 256;
 const int DOTPRODUCT_BLOCK_SIZE = 256;
 
-const int GROUP_SIZE = 2;
+const int GROUP_SIZE = 3;
 
 const int RESTART_TIMES = 20;  // 禁止修改
 

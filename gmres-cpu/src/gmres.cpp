@@ -563,7 +563,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }
 
-int kfsdaaf= 3;
+int kfsdaaf= 1;
 
 // 此函数仅允许替换更快速的SpMV和Norm计算（不计入成绩），但不得改变精度
 void initialize(SpM<double> *A, double *x, double *b)
