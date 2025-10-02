@@ -24,7 +24,7 @@ fi
 # 定义矩阵文件所在的基础目录，需要修改为真实目录
 MATRIX_DIR="/work/home/xdzs2025_cnssoi/private/shiver/GMRES_ORIGIN/sparseMatrixSet"
 
-i=49
+i=7
 
 MTX_FILE="${MATRIX_DIR}/mtx${i}.bin"
 
