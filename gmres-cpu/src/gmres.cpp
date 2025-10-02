@@ -176,9 +176,16 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double *d_partial_sums = NULL;
     double *h_partial_sums = NULL;
     float *d_alphas = NULL;
-    float *d_tmp_H = NULL;
-    float *d_tmp_H_2 = NULL;
-    float *h_tmp_H = NULL;
+
+
+    float *d_tmp_t_H_dummy = NULL;
+    hipMalloc((void **) &d_tmp_t_H_dummy, (RESTART_TIMES + 1) * sizeof(float));
+    
+    float *h_tmp_H;
+    float *d_tmp_t_H;
+    h_tmp_H = (float*) malloc((RESTART_TIMES + 1) * RESTART_TIMES * sizeof(float));
+    hipMalloc((void **) &d_tmp_t_H, (RESTART_TIMES + 1) * RESTART_TIMES * sizeof(float));
+
 
     int orth_dp_max_blocks = (N + DOTPRODUCT_BLOCK_SIZE - 1) / DOTPRODUCT_BLOCK_SIZE;
     float* d_orth_dp_buf1 = NULL;
@@ -204,9 +211,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     h_partial_sums = (double*) malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
 
     hipMalloc((void **) &d_alphas, (RESTART_TIMES + 1) * sizeof(float));
-    hipMalloc((void **) &d_tmp_H, (RESTART_TIMES + 1) * sizeof(float));
-    hipMalloc((void **) &d_tmp_H_2, (RESTART_TIMES + 1) * sizeof(float));
-    h_tmp_H = (float*) malloc((RESTART_TIMES + 1) * sizeof(float));
+
 
     double* d_s = NULL;
     hipMalloc((void**) &d_s, (RESTART_TIMES + 1) * sizeof(double));
@@ -279,6 +284,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
 
+    double * f64_d_tmp_v = NULL;
+    hipMalloc((void**) &f64_d_tmp_v, sizeof(double));
+    
+
     bool H_synced = false;
     double prev_norm = 0;
 
@@ -305,7 +314,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
         // TODO (Shiver): Consider fusing
         daxpy_dcu<double>(alpha, _d_b, V, N);
-        beta = calculateNorm_dcu<double>(V, f64_norm_buf1, f64_norm_buf2, N);
+
+        calculateNorm_dcu<double>(V, f64_norm_buf1, f64_norm_buf2, f64_d_tmp_v, N);
+        hipMemcpy(&beta, f64_d_tmp_v, sizeof(double), hipMemcpyDeviceToHost);
 
         alpha = -1.0 / beta;
         dscal_dcu<double>(alpha, V, N);
@@ -332,6 +343,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             double* const d_r0 = V + (i + 1) * N;
             float* const q_d_r0 = q_V + (i + 1) * N;
 
+            const int work_idx = i % GROUP_SIZE;
+            const int group_idx = i / GROUP_SIZE;
+
             spmv_dcu<double>(
                 d_rows, d_cols, d_vals,
                 V + i * N, d_r0, N, ncols, nnz, 
@@ -347,52 +361,87 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 transform_dcu<double, float>(V + i * N, q_V + i * N, N);
             }
             
-            prev_norm = calculateNorm_dcu<float>(q_d_r0, (float*) f64_norm_buf1, (float*) f64_norm_buf2, N);
+            // prev_norm = calculateNorm_dcu<float>(q_d_r0, (float*) f64_norm_buf1, (float*) f64_norm_buf2, N);
 
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                d_alphas, d_tmp_H, N, i
+                d_alphas, d_tmp_t_H + i * (RESTART_TIMES + 1), N, i
             );
 
             
 
             // q_V won't be change, needn't written back
-            H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float*) f64_norm_buf1, (float*) f64_norm_buf2, N);
+            // shape of d_tmp_t_H is shape of H transpose. so we update (i, i + 1) instead of (i + 1, i)
+            calculateNorm_dcu<float>(
+                q_d_r0, 
+                (float*) f64_norm_buf1,
+                (float*) f64_norm_buf2,
+                d_tmp_t_H + i * (RESTART_TIMES + 1) + (i + 1),
+                N
+            );
 
 
 
             // if reach threshold, execute reorthogonalization
             // Reorthogonoalization [ less frequently ]
-            if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD * prev_norm) {
-                orthogonalize_steps_dcu<float>(
-                    q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                    d_alphas, d_tmp_H_2, N, i
-                );
+            // if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD * prev_norm) {
+            //     orthogonalize_steps_dcu<float>(
+            //         q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
+            //         d_alphas, d_tmp_t_H_dummy, N, i
+            //     );
 
-                daxpy_dcu<float>(1.0, d_alphas, d_tmp_H, i + 1);      
-                H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float* ) f64_norm_buf1, (float* ) f64_norm_buf2, N);
-            }
+            //     daxpy_dcu<float>(1.0, d_alphas, d_tmp_t_H, i + 1);      
+            //     H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float* ) f64_norm_buf1, (float* ) f64_norm_buf2, N);
+            // }
 
-            alpha = 1.0 / H[(i + 1) * RESTART_TIMES + i];
-            dscal_dcu<float>((float) alpha, q_d_r0, N);
+            d_divide_dcu<float>(d_tmp_t_H + i * (RESTART_TIMES + 1) + (i + 1), q_d_r0, N);
 
             // TODO(shiver): Consider fusing; High Priority
             transform_dcu<float, double>(q_d_r0, d_r0, N);
 
-            /*
-             * TODO (shiver):
-             *   Can we use calculate resid multi-iterations a time? since that, we can reduce times of hipMemcpy.
-             */
-            hipMemcpy(h_tmp_H, d_tmp_H, (i + 1) * sizeof(float), hipMemcpyDeviceToHost);
-            for (int k = 0; k <= i; k++) {
-                H[k * RESTART_TIMES + i] = static_cast<float>(h_tmp_H[k]);
+            // We close the calculation at the end of the group
+            if(work_idx == (GROUP_SIZE - 1) || (i + 1 >= RESTART_TIMES)) {
+                hipDeviceSynchronize();
+                // Write back h_tmp_H
+                const int group_st = group_idx * GROUP_SIZE;
+                const int group_ed = i;
+
+                
+                for(int idx = group_st; idx <= group_ed; idx++) {
+                    const int cur_i = i - (group_ed - idx);
+
+                    // First, Write back to Hessenberg Matrix
+                    hipMemcpy(
+                        h_tmp_H + cur_i * (RESTART_TIMES + 1), 
+                        d_tmp_t_H + cur_i * (RESTART_TIMES + 1), 
+                        (RESTART_TIMES + 1) * sizeof(float), 
+                        hipMemcpyDeviceToHost
+                    );
+
+                    for (int k = 0; k <= cur_i + 1; k++) {
+                        // printf("h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]: %f\n", h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]);
+                        H[k * RESTART_TIMES + cur_i] = h_tmp_H[cur_i * (RESTART_TIMES + 1) + k];
+                    }
+
+                    // // DEBUG
+                    // for (int k = 0; k <= cur_i + 1; k++) {
+                    //     printf("h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]: %f\n", h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]);
+                    // }
+                    // printf("\n");
+                    
+                    // Second, rotation H matrix
+                    rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
+                    
+                    resid = std::abs(s[cur_i + 1]);
+                    // std::cout << "iteration " << iteration - (group_ed - idx) << ", resid = " << resid/init_res << std::endl;
+                }
+
+                if (resid <= RESID_LIMIT) {
+                    break;
+                }
             }
 
-            rotation2(RESTART_TIMES, H, cs, sn, s, i);
-
-            resid = std::abs(s[i + 1]);
-            // std::cout << "iteration " << iteration << ", resid = " << resid/init_res << std::endl;
-            if (resid <= RESID_LIMIT || iteration >= ITERATION_LIMIT)
+            if (iteration >= ITERATION_LIMIT)
             {
                 break;
             }
@@ -447,11 +496,15 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     }
 
-    hipFree(d_tmp_H);
-    hipFree(d_tmp_H_2);
+    hipFree(d_tmp_t_H);
+    free(h_tmp_H);
+
+    hipFree(d_tmp_t_H_dummy);
+
     hipFree(d_alphas);
     hipFree(hipsparse_dBuffer);
-    free(h_tmp_H);
+    hipFree(f64_d_tmp_v);
+    
 
 
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改

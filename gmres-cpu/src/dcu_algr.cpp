@@ -12,6 +12,37 @@ template<> constexpr hipDataType hip_type_of<float>()  { return HIP_R_32F; }
 template<> constexpr hipDataType hip_type_of<double>() { return HIP_R_64F; }
 
 // ===================== Kernels & Functions (Templated) =====================
+
+template<typename T>
+__global__ void d_divide_kernel(
+    const T* __restrict__ alpha_p,
+    T* __restrict__ vec,
+    uint N
+) {
+    size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = blockDim.x * gridDim.x;
+    // TODO (shiver): Is this global read inefficient?
+    T alpha = *alpha_p;
+
+    for (size_t i = tid; i < N; i += stride) {
+        vec[i] = vec[i] / alpha;
+    }
+}
+
+template<typename T>
+void d_divide_dcu(
+    const T* alpha_p, 
+    T* vec, 
+    uint N) {
+    dim3 threads(256); 
+    dim3 blocks(std::min((int)((N + threads.x - 1)/ threads.x),
+                              20 * NUM_SM ));
+
+    // shared memory = col * sizeof(T)
+    d_divide_kernel<T><<<blocks, threads>>>(alpha_p, vec, N);
+}
+
+
 template<typename T>
 __global__ void reduce_kernel_v2(
     const T* __restrict__ vals, 
@@ -60,10 +91,16 @@ __global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T 
 }
 
 template<typename T>
-T calculateNorm_dcu(
+__global__ void norm_output_kernel(const T* __restrict src, T* __restrict__ dst) {
+    dst[threadIdx.x] = sqrt(src[threadIdx.x]);
+}
+
+template<typename T>
+void calculateNorm_dcu(
     const T* vec, 
     T* buffer_1, 
     T* buffer_2, 
+    T* d_output,
     uint N
 ) {
     dim3 threads(NORM_BLOCK_SIZE); 
@@ -82,19 +119,25 @@ T calculateNorm_dcu(
     T* buffer_out = buffer_2;
 
     if (curN == 1) {
-        T sum;
-        hipMemcpy(&sum, buffer_in, sizeof(T), hipMemcpyDeviceToHost); 
-        return sqrt(sum);
+        norm_output_kernel<T> <<<1, 1>>>(buffer_in, d_output);
+        return ;
     }
 
     while (true) {
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
             hipMemsetAsync(buffer_out, 0, 1 * sizeof(T), 0);
             reduce_kernel_v2_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN);
+            norm_output_kernel<T> <<<1, 1>>>(buffer_out, d_output);
             break;
         }
-        reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
-        if (blocks.x == 1) break;
+
+        if(blocks.x == 1) {
+            reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
+            norm_output_kernel<T> <<<1, 1>>>(buffer_out, d_output);
+            break;
+        } else {
+            reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
+        }
 
         // ping-pong
         tmp_p = buffer_in; buffer_in = buffer_out; buffer_out = tmp_p;
@@ -103,9 +146,7 @@ T calculateNorm_dcu(
         blocks.x = (curN + threads.x - 1) / threads.x;
     }
 
-    T sum;
-    hipMemcpy(&sum, buffer_out, sizeof(T), hipMemcpyDeviceToHost); 
-    return sqrt(sum);
+    return ;
 }
 
 
@@ -674,8 +715,8 @@ void orthogonalize_steps_dcu(
 }
 
 // ===================== 显式实例化（可按需增删） =====================
-template float  calculateNorm_dcu<float >(const float*,  float*,  float*,  uint);
-template double calculateNorm_dcu<double>(const double*, double*, double*, uint);
+template void calculateNorm_dcu<float >(const float*,  float*,  float*,  float*, uint);
+template void calculateNorm_dcu<double>(const double*, double*, double*, double*, uint);
 
 template float  dotProduct_dcu<float >(const float*,  const float*,  float*,  float*,  uint);
 template double dotProduct_dcu<double>(const double*, const double*, double*, double*, uint);
@@ -715,3 +756,6 @@ template void orthogonalize_steps_dcu<double>(double*, const double*, double*, d
 
 template void transform_dcu<float, double>(const float* src, double* dst, uint len);
 template void transform_dcu<double, float>(const double* src, float* dst, uint len);
+
+template void d_divide_dcu<double>(const double*, double*, uint N);
+template void d_divide_dcu<float>(const float*, float*, uint N);
