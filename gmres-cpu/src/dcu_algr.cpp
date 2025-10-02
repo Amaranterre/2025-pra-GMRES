@@ -89,7 +89,7 @@ T calculateNorm_dcu(
 
     while (true) {
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
-            hipMemset(buffer_out, 0, 1 * sizeof(T));
+            hipMemsetAsync(buffer_out, 0, 1 * sizeof(T), 0);
             reduce_kernel_v2_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN);
             break;
         }
@@ -340,7 +340,7 @@ void batched_dotProduct_dcu_v2(
         // // When num of block is too small, we choose atomic add
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
             blocks.y = nbatch;
-            hipMemset(buffer_out, 0, nbatch * sizeof(T));
+            hipMemsetAsync(buffer_out, 0, nbatch * sizeof(T), 0);
             batched_dotProduct_reduce_kernel_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
             break;
         }

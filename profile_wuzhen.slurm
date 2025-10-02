@@ -20,7 +20,7 @@ make clean && make
 mkdir -p tracing
 cd tracing
 
-MATRIX_PATH="/work/home/xdzs2025_cnssoi/private/shiver/GMRES_ORIGIN/sparseMatrixSet/mtx27.bin"
+MATRIX_PATH="/work/home/xdzs2025_cnssoi/private/shiver/GMRES_ORIGIN/sparseMatrixSet/mtx58.bin"
 
 hipprof --hip-trace ../gmres ${MATRIX_PATH}
 
