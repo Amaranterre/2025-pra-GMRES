@@ -56,6 +56,7 @@ void daxpy_dcu(T alpha, const T* x, T* y, uint N);
 
 template<typename T>
 void batched_daxpy_dcu(
+    const T scale,
     const T* alphas, 
     const T* mat_x, 
     T* y, 

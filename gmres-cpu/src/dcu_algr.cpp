@@ -352,13 +352,20 @@ void batched_dotProduct_dcu_v2(
     const T* x, 
     const T* batched_y, 
     T* batched_buffer_1, T* batched_buffer_2, 
-    T* batched_o1, T* batched_o2, 
+    T* batched_o,
     const uint N, const uint nbatch
 ) {
     assert(nbatch <= MAX_BLOCK_SIZE);
     dim3 threads(DOTPRODUCT_BLOCK_SIZE);
     dim3 blocks((N + threads.x - 1) / threads.x);
     int curN = N;
+
+    if(blocks.x == 1) {
+        // First Dotproduct (shared = 2*blockDim.x elements)
+        batched_dotProduct_kernel<T><<<blocks, threads, threads.x * 2 * sizeof(T)>>>(
+            x, batched_y, batched_o, N, nbatch);
+        return ;
+    }
 
     // First Dotproduct (shared = 2*blockDim.x elements)
     batched_dotProduct_kernel<T><<<blocks, threads, threads.x * 2 * sizeof(T)>>>(
@@ -372,29 +379,27 @@ void batched_dotProduct_dcu_v2(
     T* buffer_in = batched_buffer_1;
     T* buffer_out = batched_buffer_2;
 
-    if (curN == 1) {
-        batched_dotProduct_output_kernel_v2<T><<<1, nbatch>>>(batched_buffer_1, batched_o1, batched_o2); 
-        return;
-    }
-
     while (true) {
         // // When num of block is too small, we choose atomic add
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
             blocks.y = nbatch;
-            hipMemsetAsync(buffer_out, 0, nbatch * sizeof(T), 0);
-            batched_dotProduct_reduce_kernel_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
+            hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
+            batched_dotProduct_reduce_kernel_atomic<<<blocks, threads>>>(buffer_in, batched_o, curN, nbatch);
             break;
         }
-        batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
-        if (blocks.x == 1) break;
+        if(blocks.x == 1) {
+            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, batched_o, curN, nbatch);
+            break;
+        } else {
+            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
+
+        }
 
         // ping-pong
         tmp_p = buffer_in; buffer_in = buffer_out; buffer_out = tmp_p;
         curN = blocks.x;
         blocks.x = (curN + threads.x - 1) / threads.x;
     }
-
-    batched_dotProduct_output_kernel_v2<T><<<1, nbatch>>>(buffer_out, batched_o1, batched_o2); 
 }
 
 template<typename T>
@@ -462,6 +467,7 @@ __global__ void daxpy_kernel_p(
 
 template<typename T>
 __global__ void batched_daxpy_kernel(
+    const T scale,
     const T* __restrict__ alphas,
     const T* __restrict__ mat_x,
     T *y,
@@ -486,12 +492,13 @@ __global__ void batched_daxpy_kernel(
         for (size_t j = 0; j < col; j++) {
             sum += s_alphas[j] * mat_x[j * N + i];
         }
-        y[i] += sum;
+        y[i] += scale * sum;
     }
 }
 
 template<typename T>
 void batched_daxpy_dcu(
+    const T scale,
     const T* alphas, 
     const T* mat_x, 
     T* y, 
@@ -502,7 +509,7 @@ void batched_daxpy_dcu(
 
     // shared memory = col * sizeof(T)
     batched_daxpy_kernel<T><<<daxpyBlocks, daxpyThreads, col * sizeof(T)>>>(
-        alphas, mat_x, y, N, col);
+        scale, alphas, mat_x, y, N, col);
 }
 
 template<typename T>
@@ -700,18 +707,66 @@ void transform_dcu(const Q* src, T* dst, unsigned int len) {
 
 
 template<typename T>
+__global__ void batched_dotProduct_kernel_v3(
+    const T* __restrict__ x,
+    const T* __restrict__ batched_y,
+    T* __restrict__ d_H,
+    const uint N, const uint nbatch
+) {
+    unsigned int l_tid = threadIdx.x;
+    unsigned int g_tid = blockIdx.x * blockDim.x + l_tid;
+    unsigned int stride = blockDim.x * gridDim.x;
+
+    for(int i = g_tid; i < N; i += stride) {
+        T s_x = (i < N) ? x[i] : T(0);
+
+        for (int b = 0; b < nbatch; b++) { 
+            T cur_y = (i < N) ? batched_y[i + b * N]: T(0);
+
+            T h = block_reduce_256<T>(i < N ? s_x * cur_y : T(0), Plus<T>());
+
+            // NOTE: d_H should be set as 0 previously.
+            if (l_tid == 0) {
+                atomicAdd(d_H + b, h);
+            }
+            // __syncthreads();
+        }
+    }
+}
+
+template<typename T>
+void batched_dotProduct_dcu_v3(
+    const T* x, 
+    const T* batched_y, 
+    T* batched_buffer_1, T* batched_buffer_2, 
+    T* batched_o1, T* batched_o2, 
+    const uint N, const uint nbatch
+) {
+    dim3 threads(256);
+    dim3 blocks( std::min(
+        (unsigned int) (N + threads.x - 1) / threads.x,
+        (unsigned int) 4 * NUM_SM)
+    );
+
+    hipMemsetAsync(batched_buffer_1, 0, nbatch * sizeof(T), 0);
+
+    batched_dotProduct_kernel_v3<<<blocks, threads>>> (
+        x, batched_y, batched_buffer_1, N, nbatch
+    );
+
+    batched_dotProduct_output_kernel_v2<T><<<1, nbatch>>>(batched_buffer_1, batched_o1, batched_o2);
+}
+
+
+template<typename T>
 void orthogonalize_steps_dcu(
     T* d_r0, const T* V, 
     T* batched_buffer_1, T* batched_buffer_2,
     T* alphas, T* d_tmp_H, 
     int N, int steps
 ) { 
-    dim3 daxpyThreads(256); 
-    dim3 daxpyBlocks(std::min((int)((N + daxpyThreads.x - 1)/ daxpyThreads.x),
-                              20 * NUM_SM ));
-
-    batched_dotProduct_dcu_v2<T>(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, alphas, N, steps + 1);
-    batched_daxpy_dcu<T>(alphas, V, d_r0, N, steps + 1);
+    batched_dotProduct_dcu_v2<T>(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, N, steps + 1);
+    batched_daxpy_dcu<T>(-1, d_tmp_H, V, d_r0, N, steps + 1);
 }
 
 // ===================== 显式实例化（可按需增删） =====================
@@ -724,8 +779,8 @@ template double dotProduct_dcu<double>(const double*, const double*, double*, do
 template void dotProduct_dcu_v2<float >(const float*,  const float*,  float*,  float*,  float*,  float*,  const uint);
 template void dotProduct_dcu_v2<double>(const double*, const double*, double*, double*, double*, double*, const uint);
 
-template void batched_dotProduct_dcu_v2<float >(const float*,  const float*,  float*,  float*,  float*,  float*,  const uint, const uint);
-template void batched_dotProduct_dcu_v2<double>(const double*, const double*, double*, double*, double*, double*, const uint, const uint);
+template void batched_dotProduct_dcu_v2<float >(const float*,  const float*,  float*,  float*,  float*,  const uint, const uint);
+template void batched_dotProduct_dcu_v2<double>(const double*, const double*, double*, double*, double*, const uint, const uint);
 
 template void spmv_dcu<float >(const uint*, const uint*, const float*,  const float*,  float*,  uint, uint, uint, hipsparseDnVecDescr_t, hipsparseDnVecDescr_t, void*, hipsparseHandle_t, hipsparseSpMatDescr_t);
 template void spmv_dcu<double>(const uint*, const uint*, const double*, const double*, double*, uint, uint, uint, hipsparseDnVecDescr_t, hipsparseDnVecDescr_t, void*, hipsparseHandle_t, hipsparseSpMatDescr_t);
@@ -736,8 +791,8 @@ template void daxpy_dcu<double>(const double, const double*, double*, uint);
 template void dscal_dcu<float >(float,  float*,  uint);
 template void dscal_dcu<double>(double, double*, uint);
 
-template void batched_daxpy_dcu<float >(const float*,  const float*,  float*,  uint, uint);
-template void batched_daxpy_dcu<double>(const double*, const double*, double*, uint, uint);
+template void batched_daxpy_dcu<float >(const float, const float*,  const float*,  float*,  uint, uint);
+template void batched_daxpy_dcu<double>(const double, const double*, const double*, double*, uint, uint);
 
 template void rotation2_dcu<float >(uint, float*,  float*,  float*,  float*,  uint);
 template void rotation2_dcu<double>(uint, double*, double*, double*, double*, uint);

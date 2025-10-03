@@ -503,7 +503,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         sovlerTri(RESTART_TIMES, i, H, s);
 
         hipMemcpy(d_s, s, (i + 1) * sizeof(double), hipMemcpyHostToDevice);
-        batched_daxpy_dcu<double>(d_s, V, d_x_d, N, (i + 1));
+        batched_daxpy_dcu<double>(1, d_s, V, d_x_d, N, (i + 1));
     } while (resid > RESID_LIMIT && iteration <= ITERATION_LIMIT);
 
     // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
