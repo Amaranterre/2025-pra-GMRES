@@ -1,0 +1,63 @@
+diff --git a/gmres-cpu/src/gmres.cpp b/gmres-cpu/src/gmres.cpp
+index a52d436..9893abd 100755
+--- a/gmres-cpu/src/gmres.cpp
++++ b/gmres-cpu/src/gmres.cpp
+@@ -415,24 +415,23 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
+ 
+             // We close the calculation at the end of the group
+             if(end_of_group) {
+-                hipDeviceSynchronize();
+                 // Write back h_tmp_H
+                 const int group_st = group_idx * GROUP_SIZE;
+                 const int group_ed = i;
+ 
++                // First, Write back to Hessenberg Matrix
++                hipMemcpy(
++                    h_tmp_H + group_st * (RESTART_TIMES + 1), 
++                    d_tmp_t_H + group_st * (RESTART_TIMES + 1), 
++                    (group_ed - group_st + 1) * (RESTART_TIMES + 1) * sizeof(float), 
++                    hipMemcpyDeviceToHost
++                );
+                 
+                 for(int idx = group_st; idx <= group_ed; idx++) {
+                     const int cur_i = i - (group_ed - idx);
+ 
+                     // Reorthogonalization at last worker
+                     if(idx == group_ed) {
+-                        hipMemcpy(
+-                            h_tmp_H + cur_i * (RESTART_TIMES + 1) + cur_i + 1, 
+-                            d_tmp_t_H + cur_i * (RESTART_TIMES + 1) + cur_i + 1, 
+-                            1 * sizeof(float), 
+-                            hipMemcpyDeviceToHost
+-                        );
+-
+                         hipMemcpy(&prev_norm, d_prev_norm, sizeof(float), hipMemcpyDeviceToHost);
+ 
+                         if (h_tmp_H[cur_i * (RESTART_TIMES + 1) + cur_i + 1] < REORTHOGONALIZE_THRESHOLD * prev_norm) {
+@@ -458,18 +457,16 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
+                         }                    
+                         
+                         d_divide_dcu<float>(d_tmp_t_H + cur_i * (RESTART_TIMES + 1) + (cur_i + 1), q_V + (cur_i + 1) * N, N);
+-                        transform_dcu<float, double>(q_V + (cur_i + 1) * N, V + (cur_i + 1) * N, N);  
+-                    }
++                        transform_dcu<float, double>(q_V + (cur_i + 1) * N, V + (cur_i + 1) * N, N); 
+ 
+-  
++                        hipMemcpy(
++                            h_tmp_H + cur_i * (RESTART_TIMES + 1), 
++                            d_tmp_t_H + cur_i * (RESTART_TIMES + 1), 
++                            (cur_i + 2) * sizeof(float), 
++                            hipMemcpyDeviceToHost
++                        );
++                    }
+ 
+-                    // First, Write back to Hessenberg Matrix
+-                    hipMemcpy(
+-                        h_tmp_H + cur_i * (RESTART_TIMES + 1), 
+-                        d_tmp_t_H + cur_i * (RESTART_TIMES + 1), 
+-                        (cur_i + 2) * sizeof(float), 
+-                        hipMemcpyDeviceToHost
+-                    );
+                     for (int k = 0; k <= cur_i + 1; k++) {
+                         // printf("h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]: %f\n", h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]);
+                         H[k * RESTART_TIMES + cur_i] = h_tmp_H[cur_i * (RESTART_TIMES + 1) + k];

@@ -1,4 +1,6 @@
 
+gmres-cpu/obj/*
+
 *.o
 *.err
 *.out
