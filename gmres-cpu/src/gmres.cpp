@@ -179,12 +179,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
 
     float *d_tmp_t_H_dummy = NULL;
-    hipMalloc((void **) &d_tmp_t_H_dummy, (RESTART_TIMES + 1) * sizeof(float));
+    hipMalloc((void **) &d_tmp_t_H_dummy, (RESTART_TIMES + 2) * sizeof(float));
     
     float *h_tmp_H;
     float *d_tmp_t_H;
-    h_tmp_H = (float*) malloc((RESTART_TIMES + 1) * RESTART_TIMES * sizeof(float));
-    hipMalloc((void **) &d_tmp_t_H, (RESTART_TIMES + 1) * RESTART_TIMES * sizeof(float));
+    h_tmp_H = (float*) malloc((RESTART_TIMES + 2) * RESTART_TIMES * sizeof(float));
+    hipMalloc((void **) &d_tmp_t_H, (RESTART_TIMES + 2) * RESTART_TIMES * sizeof(float));
 
 
     int orth_dp_max_blocks = (N + DOTPRODUCT_BLOCK_SIZE - 1) / DOTPRODUCT_BLOCK_SIZE;
@@ -289,9 +289,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     
 
     bool H_synced = false;
-    float prev_norm = 0;
-    float* d_prev_norm = NULL;
-    hipMalloc((void **) &d_prev_norm, sizeof(float));
 
     // =======如果已移植为DCU代码，请更换为下列计时==========
     hipEvent_t test_start_event, test_stop_event;
@@ -341,6 +338,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             iteration++;
             H_synced = false;
 
+            float* d_prev_norm = d_tmp_t_H + i * (RESTART_TIMES + 2) + RESTART_TIMES + 1;
+            float* h_prev_norm = h_tmp_H + i * (RESTART_TIMES + 2) + RESTART_TIMES + 1;
+
             // We use V + (i + 1) * N as new d_r0, so we can save multiple copy operations
             double* const d_r0 = V + (i + 1) * N;
             float* const q_d_r0 = q_V + (i + 1) * N;
@@ -349,6 +349,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             const int group_idx = i / GROUP_SIZE;
 
             uint end_of_group = (work_idx == (GROUP_SIZE - 1) || (i + 1 >= RESTART_TIMES));
+            uint need_reorth = (work_idx == (GROUP_SIZE - 1) || (i + 1 >= RESTART_TIMES));
 
             spmv_dcu<double>(
                 d_rows, d_cols, d_vals,
@@ -366,7 +367,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             }
             
             // We choose to reorthogonalization at group end
-            if(end_of_group) {
+            if(need_reorth) {
                 calculateNorm_dcu<float>(
                     q_d_r0,
                     (float*) f64_norm_buf1,
@@ -379,7 +380,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                d_alphas, d_tmp_t_H + i * (RESTART_TIMES + 1), N, i
+                d_alphas, d_tmp_t_H + i * (RESTART_TIMES + 2), N, i
             );
 
             
@@ -390,7 +391,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 q_d_r0, 
                 (float*) f64_norm_buf1,
                 (float*) f64_norm_buf2,
-                d_tmp_t_H + i * (RESTART_TIMES + 1) + (i + 1),
+                d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1),
                 N
             );
 
@@ -409,7 +410,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             // }
 
             if(!end_of_group) {
-                d_divide_dcu<float>(d_tmp_t_H + i * (RESTART_TIMES + 1) + (i + 1), q_d_r0, N);
+                d_divide_dcu<float>(d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1), q_d_r0, N);
                 transform_dcu<float, double>(q_d_r0, d_r0, N);                
             }
 
@@ -421,9 +422,9 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
                 // First, Write back to Hessenberg Matrix
                 hipMemcpy(
-                    h_tmp_H + group_st * (RESTART_TIMES + 1), 
-                    d_tmp_t_H + group_st * (RESTART_TIMES + 1), 
-                    (group_ed - group_st + 1) * (RESTART_TIMES + 1) * sizeof(float), 
+                    h_tmp_H + group_st * (RESTART_TIMES + 2), 
+                    d_tmp_t_H + group_st * (RESTART_TIMES + 2), 
+                    (group_ed - group_st + 1) * (RESTART_TIMES + 2) * sizeof(float), 
                     hipMemcpyDeviceToHost
                 );
                 
@@ -432,44 +433,45 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
                     // Reorthogonalization at last worker
                     if(idx == group_ed) {
-                        hipMemcpy(&prev_norm, d_prev_norm, sizeof(float), hipMemcpyDeviceToHost);
+                        
 
-                        if (h_tmp_H[cur_i * (RESTART_TIMES + 1) + cur_i + 1] < REORTHOGONALIZE_THRESHOLD * prev_norm) {
+                        if (h_tmp_H[cur_i * (RESTART_TIMES + 2) + cur_i + 1] < REORTHOGONALIZE_THRESHOLD * h_prev_norm[0]) {
                             orthogonalize_steps_dcu<float>(
                                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
                                 d_alphas, d_tmp_t_H_dummy, N, cur_i
                             );
 
-                            daxpy_dcu<float>(1.0, d_alphas, d_tmp_t_H + cur_i * (RESTART_TIMES + 1), cur_i + 1);
+                            daxpy_dcu<float>(1.0, d_alphas, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
                             
                             calculateNorm_dcu<float>(
                                 q_d_r0, 
                                 (float* ) f64_norm_buf1, 
                                 (float* ) f64_norm_buf2,
-                                d_tmp_t_H  + cur_i * (RESTART_TIMES + 1) + cur_i + 1,
+                                d_tmp_t_H  + cur_i * (RESTART_TIMES + 2) + cur_i + 1,
                                 N
                             );
                             
                             // // DEBUG
                             // float tmp_H;
                             // hipMemcpy(&tmp_H, d_tmp_t_H  + cur_i * (RESTART_TIMES + 1) + cur_i + 1, sizeof(float), hipMemcpyDeviceToHost);
-                            // printf("DEBUG: tmp_H: %f\n", tmp_H);
-                        }                    
+                            // printf("DEBUG: tmp_H: %f\n", tmp_H);                        
+                            hipMemcpy(
+                                h_tmp_H + cur_i * (RESTART_TIMES + 2), 
+                                d_tmp_t_H + cur_i * (RESTART_TIMES + 2), 
+                                (cur_i + 2) * sizeof(float), 
+                                hipMemcpyDeviceToHost
+                            );
+                        }
                         
-                        d_divide_dcu<float>(d_tmp_t_H + cur_i * (RESTART_TIMES + 1) + (cur_i + 1), q_V + (cur_i + 1) * N, N);
+                        d_divide_dcu<float>(d_tmp_t_H + cur_i * (RESTART_TIMES + 2) + (cur_i + 1), q_V + (cur_i + 1) * N, N);
                         transform_dcu<float, double>(q_V + (cur_i + 1) * N, V + (cur_i + 1) * N, N); 
 
-                        hipMemcpy(
-                            h_tmp_H + cur_i * (RESTART_TIMES + 1), 
-                            d_tmp_t_H + cur_i * (RESTART_TIMES + 1), 
-                            (cur_i + 2) * sizeof(float), 
-                            hipMemcpyDeviceToHost
-                        );
+
                     }
 
                     for (int k = 0; k <= cur_i + 1; k++) {
                         // printf("h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]: %f\n", h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]);
-                        H[k * RESTART_TIMES + cur_i] = h_tmp_H[cur_i * (RESTART_TIMES + 1) + k];
+                        H[k * RESTART_TIMES + cur_i] = h_tmp_H[cur_i * (RESTART_TIMES + 2) + k];
                     }
 
                     // // DEBUG
@@ -553,7 +555,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(d_alphas);
     hipFree(hipsparse_dBuffer);
     hipFree(f64_d_tmp_v);
-    hipFree(d_prev_norm);
     
 
 
