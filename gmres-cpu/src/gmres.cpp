@@ -514,6 +514,29 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     float test_time = 0.0;                                               //禁止修改
     hipEventElapsedTime(&test_time, test_start_event, test_stop_event);  //禁止修改
 
+    uint verify_resid = 0;
+    if(verify_resid) {
+        spmv_dcu<double>(
+            d_rows, d_cols, d_vals,
+            d_x_d, V, N, ncols, nnz, 
+            desc_d_x_d, desc_V[0], hipsparse_dBuffer,
+            hipsparse_handle, hipsparse_matA
+        );
+
+        alpha = -1.0;
+
+        // TODO (Shiver): Consider fusing
+        daxpy_dcu<double>(alpha, _d_b, V, N);
+
+        calculateNorm_dcu<double>(V, f64_norm_buf1, f64_norm_buf2, f64_d_tmp_v, N);
+        hipMemcpy(&beta, f64_d_tmp_v, sizeof(double), hipMemcpyDeviceToHost);
+
+        if(beta > RESID_LIMIT) {
+            std::cout << "Resid test not passed" << std::endl;
+            std::cout << "expect: " << RESID_LIMIT << " got: " << beta << std::endl; 
+        }
+    }
+
     hipFree(d_rows);
     hipFree(d_cols);
     hipFree(d_vals);
