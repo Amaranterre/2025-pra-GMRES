@@ -198,10 +198,7 @@ __global__ void batched_dotProduct_kernel(
     T* __restrict__ batched_o,
     const uint N, const uint nbatch
 ) {
-    extern __shared__ unsigned char smem[]; 
-
-    T* reduction = reinterpret_cast<T*>(smem);
-    T* s_x = reduction + blockDim.x;
+    __shared__ T s_x[DOTPRODUCT_BLOCK_SIZE];
 
     unsigned int l_tid = threadIdx.x;
     unsigned int g_tid = blockIdx.x * blockDim.x + l_tid;
@@ -362,13 +359,13 @@ void batched_dotProduct_dcu_v2(
 
     if(blocks.x == 1) {
         // First Dotproduct (shared = 2*blockDim.x elements)
-        batched_dotProduct_kernel<T><<<blocks, threads, threads.x * 2 * sizeof(T)>>>(
+        batched_dotProduct_kernel<T><<<blocks, threads>>>(
             x, batched_y, batched_o, N, nbatch);
         return ;
     }
 
     // First Dotproduct (shared = 2*blockDim.x elements)
-    batched_dotProduct_kernel<T><<<blocks, threads, threads.x * 2 * sizeof(T)>>>(
+    batched_dotProduct_kernel<T><<<blocks, threads>>>(
         x, batched_y, batched_buffer_1, N, nbatch);
 
     // Then reduce
