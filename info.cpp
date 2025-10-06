@@ -10,7 +10,19 @@ int main() {
 
     std::cout << "Device name: " << prop.name << std::endl;
     std::cout << "MultiProcessorCount (SM 数量): " << prop.multiProcessorCount << std::endl;
-    std::cout << "Shared Memory per block: " << prop.sharedMemPerBlock << " bytes" << std::endl;
+    std::cout << "Max Threads per Multiprocessor: " << prop.maxThreadsPerMultiProcessor << "\n";
+    std::cout << "Shared Mem per Block: " << prop.sharedMemPerBlock / 1024.0 << " KB\n";
+    std::cout << "Shared Mem per Multiprocessor: " << prop.maxSharedMemoryPerMultiProcessor / 1024.0 << " KB\n";
+    std::cout << "Registers per Block: " << prop.regsPerBlock << "\n";
+
+
+    int maxBlocksPerSM = 0;
+    hipDeviceGetAttribute(&maxBlocksPerSM,
+                          hipDeviceAttributeMaxBlocksPerMultiProcessor,
+                          device);
+    std::cout << "  Max blocks per SM: " << maxBlocksPerSM << "\n";
+
+
     std::cout << "Warp size: " << prop.warpSize << std::endl;
     std::cout << "Max threads per block: " << prop.maxThreadsPerBlock << std::endl;
     std::cout << "Max threads dim: " 

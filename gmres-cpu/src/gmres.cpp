@@ -268,7 +268,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                              &hipsparse_beta,
                              desc_d_r0,
                              HIP_R_64F,
-                             HIPSPARSE_MV_ALG_DEFAULT,
+                             HIP_SPARSE_ALGR,
                              &hipsparse_bufferSize);
 
     hipsparseSpMV_preprocess(hipsparse_handle,
@@ -279,7 +279,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                              &hipsparse_beta,
                              desc_d_r0,
                              HIP_R_64F,
-                             HIPSPARSE_MV_ALG_DEFAULT,
+                             HIP_SPARSE_ALGR,
                              &hipsparse_bufferSize);
 
     hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);

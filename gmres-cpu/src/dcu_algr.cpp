@@ -216,6 +216,106 @@ __global__ void batched_dotProduct_kernel(
 }
 
 template<typename T>
+struct VecType;
+template<> struct VecType<float>  { using type = float4; static constexpr int width = 4; };
+template<> struct VecType<double> { using type = double2; static constexpr int width = 2; };
+
+template<typename T>
+__global__ void batched_dotProduct_kernel_vec(
+    const T* __restrict__ x,
+    const T* __restrict__ batched_y,
+    T* __restrict__ partial,
+    const uint N, const uint nbatch
+) {
+    using VecT = typename VecType<T>::type;
+    constexpr int W = VecType<T>::width;
+
+    const uint vecN = N / W; 
+    const uint l_tid = threadIdx.x;
+    const uint g_tid = blockIdx.x * blockDim.x + l_tid;
+
+    const VecT* __restrict__ xv = reinterpret_cast<const VecT*>(x);
+    VecT x_vec = xv[g_tid];
+    const T* x_s = reinterpret_cast<const T*>(&x_vec);
+
+    for (uint b = 0; b < nbatch; ++b) {
+        T sum = T(0);
+
+        if (g_tid < vecN) {
+            const VecT* __restrict__ yv = reinterpret_cast<const VecT*>(batched_y + b * N);
+
+            VecT y_vec = yv[g_tid];
+            
+            const T* y_s = reinterpret_cast<const T*>(&y_vec);
+#pragma unroll
+            for (int k = 0; k < W; ++k) {
+                sum += x_s[k] * y_s[k];
+            }
+        }
+        T block_sum = block_reduce_256<T>(sum, Plus<T>());
+
+        if (l_tid == 0) {
+            if (blockIdx.x == 0) {
+                T tail = T(0);
+                for (uint i = vecN * W; i < N; ++i) {
+                    tail += x[i] * batched_y[i + b * N];
+                }
+                block_sum += tail;
+            }
+            partial[blockIdx.x + b * gridDim.x] = block_sum;
+        }
+    }
+}
+
+
+template<typename T>
+__global__ void batched_dotProduct_kernel_prefetch(
+    const T* __restrict__ x,
+    const T* __restrict__ batched_y,
+    T* __restrict__ batched_o,
+    const uint N, const uint nbatch
+) {
+    extern __shared__ unsigned char smem[];
+    T* reduction = reinterpret_cast<T*>(smem);
+    T* s_x = reduction + blockDim.x;
+
+    const uint l_tid = threadIdx.x;
+    const uint g_tid = blockIdx.x * blockDim.x + l_tid;
+    const uint stride = blockDim.x * gridDim.x;
+
+    // 缓存当前批次的 x 数据
+    T vx = (g_tid < N) ? __builtin_nontemporal_load(&x[g_tid]) : T(0);
+    s_x[l_tid] = vx;
+    __syncthreads();
+
+    // 遍历每个 batch 向量
+    for (uint b = 0; b < nbatch; b++) {
+        const uint base = b * N;
+
+        // ==== L2 Prefetch ====
+        // 预取下一个批次 (b + 1) 的数据，以隐藏访存延迟
+        if (b + 1 < nbatch) {
+            const uint next_base = (b + 1) * N;
+            const uint next_idx  = g_tid;
+            if (next_idx < N) {
+                __builtin_nontemporal_load(&batched_y[next_base + next_idx]);
+            }
+        }
+
+        // 当前批次的有效计算
+        T vy = (g_tid < N) ? batched_y[base + g_tid] : T(0);
+        T val = vx * vy;
+
+        // Block 内归约
+        val = block_reduce_256<T>(val, Plus<T>());
+
+        if (l_tid == 0) {
+            batched_o[blockIdx.x + b * gridDim.x] = val;
+        }
+    }
+}
+
+template<typename T>
 __global__ void dotProduct_kernel_v2(const T* __restrict__ x, const T* __restrict__ y, T* output, const uint N) {
     unsigned int tid = threadIdx.x;
     unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
@@ -345,6 +445,67 @@ void dotProduct_dcu_v2(
 }
 
 template<typename T>
+void batched_dotProduct_dcu_vec(
+    const T* x,
+    const T* batched_y,
+    T* batched_buffer_1, T* batched_buffer_2,
+    T* batched_o,
+    const uint N, const uint nbatch
+) {
+    assert(nbatch <= MAX_BLOCK_SIZE);
+
+    constexpr int W = VecType<T>::width;      // 4 for float, 2 for double
+    const uint vecN = N / W;
+    dim3 threads(DOTPRODUCT_BLOCK_SIZE);
+
+    dim3 blocks(std::max(1u, (vecN + threads.x - 1) / threads.x));
+
+    size_t shmem_bytes_for_reduce = 0;
+
+    batched_dotProduct_kernel_vec<T><<<blocks, threads, shmem_bytes_for_reduce>>>(
+        x, batched_y, (blocks.x == 1 ? batched_o : batched_buffer_1), N, nbatch
+    );
+    if (blocks.x == 1) {
+        // 只有 1 个 block，结果已直接写入 batched_o
+        return;
+    }
+
+    uint curN = blocks.x;
+    T* buffer_in  = batched_buffer_1;
+    T* buffer_out = batched_buffer_2;
+
+    blocks.x = (curN + threads.x - 1) / threads.x;
+
+    while (true) {
+        if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
+            dim3 aBlocks(blocks.x, nbatch, 1);
+            hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
+
+            batched_dotProduct_reduce_kernel_atomic<<<aBlocks, threads>>>(
+                buffer_in, batched_o, curN, nbatch
+            );
+            break;
+        }
+
+        if (blocks.x == 1) {
+            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(
+                buffer_in, batched_o, curN, nbatch
+            );
+            break;
+        } else {
+            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(
+                buffer_in, buffer_out, curN, nbatch
+            );
+        }
+
+        // ping-pong
+        std::swap(buffer_in, buffer_out);
+        curN    = blocks.x;
+        blocks.x = (curN + threads.x - 1) / threads.x;
+    }
+}
+
+template<typename T>
 void batched_dotProduct_dcu_v2(
     const T* x, 
     const T* batched_y, 
@@ -431,7 +592,7 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
                   &beta,
                   vecY,
                   hip_type_of<T>(),
-                  HIPSPARSE_MV_ALG_DEFAULT,
+                  HIP_SPARSE_ALGR,
                   dBuffer);
 }
 
@@ -762,7 +923,7 @@ void orthogonalize_steps_dcu(
     T* alphas, T* d_tmp_H, 
     int N, int steps
 ) { 
-    batched_dotProduct_dcu_v2<T>(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, N, steps + 1);
+    batched_dotProduct_dcu_vec<T>(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, N, steps + 1);
     batched_daxpy_dcu<T>(-1, d_tmp_H, V, d_r0, N, steps + 1);
 }
 

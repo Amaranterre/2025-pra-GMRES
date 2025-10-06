@@ -48,6 +48,10 @@ const int GROUP_SIZE = 3;
 
 const int RESTART_TIMES = 20;  // 禁止修改
 
+const hipsparseSpMVAlg_t HIP_SPARSE_ALGR = HIPSPARSE_SPMV_ALG_DEFAULT;
+// const HIP_SPARSE_ALGR = HIPSPARSE_SPMV_CSR_ALG1;
+// const HIP_SPARSE_ALGR = HIPSPARSE_SPMV_CSR_ALG2;
+
 template<typename T>
 void dscal_dcu(T alpha, T* x, uint N);
 
