@@ -397,7 +397,7 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
                   vecY,
                   hip_type_of<T>(),
                   HIP_SPARSE_ALGR,
-                  dBuffer);
+                  &dBuffer);
 }
 
 template<typename T>

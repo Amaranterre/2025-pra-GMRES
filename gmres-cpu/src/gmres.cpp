@@ -271,6 +271,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                              HIP_SPARSE_ALGR,
                              &hipsparse_bufferSize);
 
+    hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
+
     hipsparseSpMV_preprocess(hipsparse_handle,
                              HIPSPARSE_OPERATION_NON_TRANSPOSE,
                              &hipsparse_alpha,
@@ -280,9 +282,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                              desc_d_r0,
                              HIP_R_64F,
                              HIP_SPARSE_ALGR,
-                             &hipsparse_bufferSize);
+                             &hipsparse_dBuffer);
 
-    hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
 
     double * f64_d_tmp_v = NULL;
     hipMalloc((void**) &f64_d_tmp_v, sizeof(double));
