@@ -156,13 +156,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     double resid;
     int iteration = 0;
 
-    // Initialize DCU resources
-    hipStream_t stream;
-    hipStreamCreate(&stream);
-    
     const int NORM_BLOCKS_PER_GRID = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
     const int DOTPRODUCT_BLOCKS_PER_GRID = (N + NORM_BLOCK_SIZE - 1) / NORM_BLOCK_SIZE;
 
+    // =============== Prepare DCU resources
     uint nrows = A_d -> nrows;
     uint ncols = A_d -> ncols;
     uint nnz = A_d -> nnz;
@@ -199,8 +196,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void**)&f64_norm_buf1, norm_max_blocks * sizeof(double));
     hipMalloc((void**)&f64_norm_buf2, norm_max_blocks * sizeof(double));
 
-
-
     hipMalloc((void **) &d_rows, (nrows + 1) * sizeof(uint));
     hipMalloc((void **) &d_cols, nnz * sizeof(uint));
     hipMalloc((void **) &d_vals, nnz * sizeof(double));
@@ -211,7 +206,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     h_partial_sums = (double*) malloc(NORM_BLOCKS_PER_GRID * sizeof(double));
 
     hipMalloc((void **) &d_alphas, (RESTART_TIMES + 1) * sizeof(float));
-
 
     double* d_s = NULL;
     hipMalloc((void**) &d_s, (RESTART_TIMES + 1) * sizeof(double));
@@ -230,9 +224,10 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipMalloc((void**) &q_d_r0, N * sizeof(float));
     hipMalloc((void**) &q_V, N * (RESTART_TIMES + 2) * sizeof(float));
 
-    // auto start = std::chrono::high_resolution_clock::now(); //禁止修改    
-    
-    // 创建稀疏矩阵描述符 (CSR)
+    double * f64_d_tmp_v = NULL;
+    hipMalloc((void**) &f64_d_tmp_v, sizeof(double));
+
+    // ================= Prepare for hipSparse SPMV ====================
     hipsparseSpMatDescr_t hipsparse_matA;
     hipsparseCreateCsr(&hipsparse_matA,
                        nrows, ncols, nnz,
@@ -244,7 +239,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipsparseHandle_t hipsparse_handle;
     hipsparseCreate(&hipsparse_handle);
 
-    // Create vector description(used for hipSparse)
     hipsparseDnVecDescr_t desc_d_x_d, desc_d_r0;
     hipsparseCreateDnVec(&desc_d_x_d, ncols, (void*)d_x_d, HIP_R_64F);
     hipsparseCreateDnVec(&desc_d_r0, N, (void*)d_r0, HIP_R_64F);
@@ -257,7 +251,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
 
     double hipsparse_alpha = 1.0, hipsparse_beta = 0.0;
 
-    // 查询 buffer 大小
     size_t hipsparse_bufferSize = 0;
     void* hipsparse_dBuffer = nullptr;
     hipsparseSpMV_bufferSize(hipsparse_handle,
@@ -285,11 +278,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                              &hipsparse_dBuffer);
 
 
-    double * f64_d_tmp_v = NULL;
-    hipMalloc((void**) &f64_d_tmp_v, sizeof(double));
-    
 
-    bool H_synced = false;
 
     // =======如果已移植为DCU代码，请更换为下列计时==========
     hipEvent_t test_start_event, test_stop_event;
@@ -337,21 +326,28 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
         {
             i++;
             iteration++;
-            H_synced = false;
 
+            // 我们将重正交化需要的 prev_norm 放在 d_tmp_t_H，这样能合并一次 Memcpy
             float* d_prev_norm = d_tmp_t_H + i * (RESTART_TIMES + 2) + RESTART_TIMES + 1;
             float* h_prev_norm = h_tmp_H + i * (RESTART_TIMES + 2) + RESTART_TIMES + 1;
 
-            // We use V + (i + 1) * N as new d_r0, so we can save multiple copy operations
+            // 我们直接将 V_{i+1} 作为 r0 的物理存储位置（尽管逻辑上他们不相联），
+            // 这样可以节省在内迭代末尾将 r0 复制回 V 的操作 
             double* const d_r0 = V + (i + 1) * N;
+
+            // q_d_r0 即float 精度的 d_r0。通过降精度可以降低 dotProduct 这种
+            // Memory-Bound 算子的延迟
             float* const q_d_r0 = q_V + (i + 1) * N;
 
+            // 我们将 RESTART_TIMES 次数的内迭代分了组，只有在每组末尾才会判断 resid 是否满足退出门槛
+            // 这样组内就不会有 DeviceToHost 的 Memcopy，减少了global的同步
             const int work_idx = i % GROUP_SIZE;
             const int group_idx = i / GROUP_SIZE;
 
             uint end_of_group = (work_idx == (GROUP_SIZE - 1) || (i + 1 >= RESTART_TIMES));
             uint need_reorth = (work_idx == (GROUP_SIZE - 1) || (i + 1 >= RESTART_TIMES));
 
+            // 使用 hipSparse的 spmv 实现
             spmv_dcu<double>(
                 d_rows, d_cols, d_vals,
                 V + i * N, d_r0, N, ncols, nnz, 
@@ -359,15 +355,13 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 hipsparse_handle, hipsparse_matA
             );
 
-            
-
-            // TODO(shiver): Consider fusing
+            // 降精度： double -> float
             transform_dcu<double, float>(d_r0, q_d_r0, N);
             if(i == 0) {
                 transform_dcu<double, float>(V + i * N, q_V + i * N, N);
             }
             
-            // We choose to reorthogonalization at group end
+            // 我们只会在每组末尾进行重正交化，因此这时需要计算重正交前的norm，与重正交后的norm作对比
             if(need_reorth) {
                 calculateNorm_dcu<float>(
                     q_d_r0,
@@ -377,17 +371,15 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                     N
                 );
             }
-            // prev_norm = calculateNorm_dcu<float>(q_d_r0, (float*) f64_norm_buf1, (float*) f64_norm_buf2, N);
 
+            // 对 q_d_r0 进行正交化
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
                 d_alphas, d_tmp_t_H + i * (RESTART_TIMES + 2), N, i
             );
 
-            
 
-            // q_V won't be change, needn't written back
-            // shape of d_tmp_t_H is shape of H transpose. so we update (i, i + 1) instead of (i + 1, i)
+            // 计算正交化后 q_d_r0 的范数
             calculateNorm_dcu<float>(
                 q_d_r0, 
                 (float*) f64_norm_buf1,
@@ -396,46 +388,32 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                 N
             );
 
-
-
-            // if reach threshold, execute reorthogonalization
-            // Reorthogonoalization [ less frequently ]
-            // if (H[(i + 1) * RESTART_TIMES + i] < REORTHOGONALIZE_THRESHOLD * prev_norm) {
-            //     orthogonalize_steps_dcu<float>(
-            //         q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-            //         d_alphas, d_tmp_t_H_dummy, N, i
-            //     );
-
-            //     daxpy_dcu<float>(1.0, d_alphas, d_tmp_t_H, i + 1);      
-            //     H[(i + 1) * RESTART_TIMES + i] = (double) calculateNorm_dcu<float>(q_d_r0, (float* ) f64_norm_buf1, (float* ) f64_norm_buf2, N);
-            // }
-
             if(!end_of_group) {
                 d_divide_dcu<float>(d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1), q_d_r0, N);
                 transform_dcu<float, double>(q_d_r0, d_r0, N);                
             }
 
-            // We close the calculation at the end of the group
+            // 在组的末尾计算 residue，并进行重正交化
             if(end_of_group) {
                 // Write back h_tmp_H
                 const int group_st = group_idx * GROUP_SIZE;
                 const int group_ed = i;
 
-                // First, Write back to Hessenberg Matrix
+                // 将缓存的 H 矩阵写回 Host
                 hipMemcpy(
                     h_tmp_H + group_st * (RESTART_TIMES + 2), 
                     d_tmp_t_H + group_st * (RESTART_TIMES + 2), 
                     (group_ed - group_st + 1) * (RESTART_TIMES + 2) * sizeof(float), 
                     hipMemcpyDeviceToHost
                 );
-                
+
+                // 从该组的第一个迭代开始，回溯性计算 resid
                 for(int idx = group_st; idx <= group_ed; idx++) {
                     const int cur_i = i - (group_ed - idx);
 
-                    // Reorthogonalization at last worker
+                    // 在组末尾进行重正交化
                     if(idx == group_ed) {
-                        
-
+                        // 如果正交化前后 norm 损失太多，就进行重正交化
                         if (h_tmp_H[cur_i * (RESTART_TIMES + 2) + cur_i + 1] < REORTHOGONALIZE_THRESHOLD * h_prev_norm[0]) {
                             orthogonalize_steps_dcu<float>(
                                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
@@ -451,11 +429,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                                 d_tmp_t_H  + cur_i * (RESTART_TIMES + 2) + cur_i + 1,
                                 N
                             );
-                            
-                            // // DEBUG
-                            // float tmp_H;
-                            // hipMemcpy(&tmp_H, d_tmp_t_H  + cur_i * (RESTART_TIMES + 1) + cur_i + 1, sizeof(float), hipMemcpyDeviceToHost);
-                            // printf("DEBUG: tmp_H: %f\n", tmp_H);                        
+        
                             hipMemcpy(
                                 h_tmp_H + cur_i * (RESTART_TIMES + 2), 
                                 d_tmp_t_H + cur_i * (RESTART_TIMES + 2), 
@@ -466,8 +440,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                         
                         d_divide_dcu<float>(d_tmp_t_H + cur_i * (RESTART_TIMES + 2) + (cur_i + 1), q_V + (cur_i + 1) * N, N);
                         transform_dcu<float, double>(q_V + (cur_i + 1) * N, V + (cur_i + 1) * N, N); 
-
-
                     }
 
                     for (int k = 0; k <= cur_i + 1; k++) {
@@ -475,17 +447,8 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                         H[k * RESTART_TIMES + cur_i] = h_tmp_H[cur_i * (RESTART_TIMES + 2) + k];
                     }
 
-                    // // DEBUG
-                    // for (int k = 0; k <= cur_i + 1; k++) {
-                    //     printf("h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]: %f\n", h_tmp_H[cur_i * (RESTART_TIMES + 1) + k]);
-                    // }
-                    // printf("\n");
-                    
-                    // Second, rotation H matrix
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
-                    
                     resid = std::abs(s[cur_i + 1]);
-                    // std::cout << "iteration " << iteration - (group_ed - idx) << ", resid = " << resid/init_res << std::endl;
                 }
 
                 if (resid <= RESID_LIMIT) {
@@ -556,9 +519,6 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(q_V);
 
     free(h_partial_sums);
-
-
-    hipStreamDestroy(stream);
 
     hipFree(sn);hipFree(cs);hipFree(H);
     hipFree(s);hipFree(V);

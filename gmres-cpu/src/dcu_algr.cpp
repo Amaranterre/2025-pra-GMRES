@@ -38,7 +38,6 @@ void d_divide_dcu(
     dim3 blocks(std::min((int)((N + threads.x - 1)/ threads.x),
                               20 * NUM_SM ));
 
-    // shared memory = col * sizeof(T)
     d_divide_kernel<T><<<blocks, threads>>>(alpha_p, vec, N);
 }
 
@@ -125,6 +124,7 @@ void calculateNorm_dcu(
 
     while (true) {
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
+            // 当需要的归约 block很少 (2, 3)个，直接使用 atomic 一次性归约完毕
             hipMemsetAsync(buffer_out, 0, 1 * sizeof(T), 0);
             reduce_kernel_v2_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN);
             norm_output_kernel<T> <<<1, 1>>>(buffer_out, d_output);
@@ -382,11 +382,6 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
           const T* d_x, T* d_y, uint numRows, uint /*numCols*/, uint /*nnz*/, 
           hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY, void* dBuffer,
           hipsparseHandle_t handle, hipsparseSpMatDescr_t matA) {
-    // 可切换回自写 kernel：
-    // dim3 threadsPerBlock(256); 
-    // dim3 blocksPerGrid((numRows + threadsPerBlock.x - 1) / threadsPerBlock.x);
-    // spmv_kernel_v1<T><<<blocksPerGrid, threadsPerBlock>>>(d_rowPtr, d_colInd, d_values, d_x, d_y, numRows);
-
     T alpha = T(1), beta = T(0);
     hipsparseSpMV(handle,
                   HIPSPARSE_OPERATION_NON_TRANSPOSE,
@@ -441,8 +436,6 @@ void batched_daxpy_dcu(
     dim3 daxpyThreads(256); 
     dim3 daxpyBlocks(std::min((int)((N + daxpyThreads.x - 1)/ daxpyThreads.x),
                               20 * NUM_SM ));
-
-    // shared memory = col * sizeof(T)
     batched_daxpy_kernel<T><<<daxpyBlocks, daxpyThreads, col * sizeof(T)>>>(
         scale, alphas, mat_x, y, N, col);
 }
@@ -514,7 +507,6 @@ __global__ void transform_f2d_kernel(const float* __restrict__ src,
             }
 }
 
-// double -> float（读 double2，写 2 个 float）
 __global__ void transform_d2f_kernel(const double* __restrict__ src,
                                      float* __restrict__ dst,
                                      unsigned int len) {
@@ -533,10 +525,8 @@ __global__ void transform_d2f_kernel(const double* __restrict__ src,
     }
     for (size_t idx = n_vec * 2 + tid; idx < len; idx += stride) {
         dst[idx] = static_cast<float>(src[idx]);
-        }
     }
-
-// ======================= Launcher =======================
+}
 
 template<typename Q, typename T>
 void transform_dcu(const Q* src, T* dst, unsigned int len) {
