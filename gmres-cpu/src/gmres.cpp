@@ -441,7 +441,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                                 d_alphas, d_tmp_t_H_dummy, N, cur_i
                             );
 
-                            daxpy_dcu<float>(1.0, d_alphas, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
+                            daxpy_dcu<float>(1.0, d_tmp_t_H_dummy, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
                             
                             calculateNorm_dcu<float>(
                                 q_d_r0, 
