@@ -11,13 +11,13 @@
 
 广义最小残差法（Generalized Minimal Residual, GMRES）是求解大型稀疏非对称线性方程组$Ax=b$的主流迭代算法之一。该算法基于Krylov子空间理论，通过在m维Krylov子空间$K_m(A,r_0) = \text{span}\{r_0, Ar_0, A^2r_0, \ldots, A^{m-1}r_0\}$中寻找使残差范数$\|b-Ax\|$最小的解向量。
 
-GMRES算法的核心计算流程包括三个主要步骤：首先通过Arnoldi过程构造正交基向量，建立Krylov子空间；然后通过最小二乘方法在该子空间中寻找最优解；最后通过更新机制迭代改进解向量。具体而言，算法从初始解$x_0$开始，计算初始残差$r_0 = b - Ax_0$，并以其作为第一个基向量。在每次迭代中，通过稀疏矩阵向量乘法（SpMV）生成新的搜索方向，然后通过Gram-Schmidt正交化过程将该向量与已有基向量正交，构成扩展的正交基。通过Givens旋转变换，将上Hessenberg矩阵转化为上三角形式，从而高效求解最小二乘问题，获得当前子空间中的最优解。
+GMRES算法的核心计算流程包括三个主要步骤：首先通过Arnoldi过程构造正交基向量，建立Krylov子空间；然后通过最小二乘方法在该子空间中寻找最优解；最后通过更新机制迭代改进解向量。具体而言，算法从初始解$x_0$开始，计算初始残差$r_0 = b - Ax_0$，并以其作为第一个基向量。在每次迭代中，通过稀疏矩阵向量乘法（SpMV）生成新的搜索方向，然后通过Gram-Schmidt正交化过程将该向量与已有基向量正交，构成扩展的正交基。通过Givens旋转变换，将上Hessenberg矩阵转化为上三角形式，从而高效求解最小二乘问题，获得当前子空间中的最优解。[^6 ]
 
 ### 1.2 重启动GMRES算法的实现细节
 
 由于标准GMRES算法需要存储所有正交基向量，内存需求随迭代次数线性增长，计算复杂度也随迭代次数二次增长。为控制内存和计算开销，重启动GMRES算法被引入。在我们的实现中，采用固定的重启动参数RESTART_TIMES = 20，当达到最大重启动次数或残差满足收敛条件时，算法终止。
 
-重启动机制的实现需要仔细处理数值稳定性和收敛性。在我们的DCU实现中，每个重启动周期包含以下关键步骤：计算当前残差，将其作为新的搜索方向；清空正交基存储；重新开始Arnoldi过程。特别地，在重启动点需要显式计算残差以重新校准迭代残差，避免有限精度算术误差的累积。重启动策略的选择对算法收敛性有重要影响，过小的重启动参数可能导致收敛缓慢，而过大的参数会增加内存开销和正交化成本。
+重启动机制的实现需要仔细处理数值稳定性和收敛性。在我们的DCU实现中，每个重启动周期包含以下关键步骤：计算当前残差，将其作为新的搜索方向；清空正交基存储；重新开始Arnoldi过程。特别地，在重启动点需要显式计算残差以重新校准迭代残差，避免有限精度算术误差的累积。重启动策略的选择对算法收敛性有重要影响，过小的重启动参数可能导致收敛缓慢，而过大的参数会增加内存开销和正交化成本。[^7]
 
 ### 1.3 算法收敛性和数值稳定性分析
 
@@ -34,9 +34,9 @@ GMRES算法的收敛性依赖于系数矩阵A的特征值分布和初始残差�
 ### 2.1 CPU到DCU的迁移
 
 #### 2.1.1 思路
-GMRES算法涉及到`Spmv`稀疏矩阵向量乘，`dotProduct`向量乘等大数据量操作，**非常适合DCU计算**。因此迁移到DCU是优化的第一步。
+GMRES算法涉及到`Spmv`稀疏矩阵向量乘，`dotProduct`向量乘等大数据量操作，**非常适合DCU计算**。因此迁移到DCU是优化的第一步[^4 ]。
 
-然而从CPU到DCU的迁移并不意味着将CPU的计算全盘照搬到DCU上。`Spmv`稀疏矩阵向量乘，`dotProduct`向量乘等大数据量（与$nrows$相关，在$1e5$到$3e6$）算子适合放在DCU上计算；`solverTri`，`rotation`等算子涉及到的数据量小（$400$左右），且逻辑判断复杂的算子，则更适合在CPU上运行。
+然而从CPU到DCU的迁移并不意味着将CPU的计算全盘照搬到DCU上。`Spmv`稀疏矩阵向量乘，`dotProduct`向量乘等大数据量（与$nrows$相关，在$1e5$到$3e6$）算子适合放在DCU上计算；`solverTri`，`rotation`等算子涉及到的数据量小（$400$左右），且逻辑判断复杂的算子，则更适合在CPU上运行[^5 ]。
 
 SpMV 算法复杂度：
 $$
@@ -276,8 +276,12 @@ $$
 最小加速比: **0.74x**
 
 ### 2.4 降低计算精度
-在一些算子的计算中，我们可以尝试降低计算的精度来加速计算速度
-我们可以采取拖延处理的做法，通过异步处理减少冗余操作，最大化地利用dcu平台的资源
+在一些算子的计算中，我们可以尝试降低计算的精度来加速计算速度。因为 `dotProduct`，`calculateNorm`的瓶颈都是在Memory的传输上，因此降低计算精度可以大大提升这些 **Memory-Bound**算子的吞吐量[^3]。
+
+
+
+我们最后选择的策略是，针对 `SpMV`采用 f64全精度，向量积和 Norm 等算子则采用 f32 精度。因为 f16 的精度十分不稳定，我们没有采用 [^1 ]
+
 降低精度效果前后对比：
 
 | File | Iters | Time per iter (ms) | Shape | Ref_time (ms) | Cur_time (ms) | Speedup | Score |
@@ -331,7 +335,7 @@ $$
 
 - 若
 
-  ∥vafter∥<REORTHOGONALIZE_THRESHOLD×∥vbefore∥\|v_{\text{after}}\| < \text{REORTHOGONALIZE\_THRESHOLD} \times \|v_{\text{before}}\|∥vafter∥<REORTHOGONALIZE_THRESHOLD×∥vbefore∥
+  $∥vafter∥<REORTHOGONALIZE_THRESHOLD×∥vbefore∥\|v_{\text{after}}\| < \text{REORTHOGONALIZE\_THRESHOLD} \times \|v_{\text{before}}\|∥vafter∥<REORTHOGONALIZE_THRESHOLD×∥vbefore∥$
 
   则触发一次 **再正交化（Reorthogonalization）**。
 
@@ -971,5 +975,11 @@ Makefile中的关键编译参数包括：
 
 ## 参考文献
 
+[^1 ]:  Aliaga, J.I., Anzt, H., Grüetzmacher, T., Quintana-Ortí, E.S., & Tomás, A.E. (2023). Compressed Basis GMRES on High Performance GPUs. *SIAM Journal on Scientific Computing*, 45(3), C131-C159.
 [^2 ]:Ichitaro Yamazaki, Improving the Performance of CA-GMRES on Multicores with Multiple GPUs
-[^11]: https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/reference/generic.html
+[^3 ]:Lindquist, N., Luszczek, P., & Dongarra, J. (2021). Improving the Performance of the GMRES Method using Mixed-Precision Techniques. *IEEE Transactions on Parallel and Distributed Systems*, 32(12), 2951-2964.
+[^4 ]:光源开发者社区：详解DCU架构 https://developer.sourcefind.cn/gitbook//dcu_developer/DeveloperGuide/dcu_programming/DCU_programming_chapter2_1.html
+[^5 ]:光源开发者社区：HIP 全局内存管理与数据传输 https://developer.sourcefind.cn/gitbook//dcu_developer/DeveloperGuide/dcu_programming/DCU_programming_chapter2_1.html
+[^6 ]: Y. Saad, M. H. Schultz (1986), *GMRES: A Generalized Minimal Residual Algorithm for Solving Nonsymmetric Linear Systems*
+[^7 ]:A. Spyropoulos, Numerical study of mixed precision GMRES(m)
+[^11]: hip社区文档, https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/reference/generic.html
