@@ -78,18 +78,96 @@ DCU版本与CPU最初版本的分析结果如下：
 
 考虑到目前的DCU算子写的都非常粗糙，我们的下一步思路便是对DCU算子进一步优化，将DCU性能发挥到极致。
 
-
-通过分析 GMRES CPU版本的代码结构，我们首先锁定了算法的热点部分：内迭代过程
-
-在精度优化方面，我们采用了创新的混合精度策略。具体而言，在正交化过程中使用单精度计算来减少计算时间和内存访问，但在稀疏矩阵向量乘法、残差计算和解更新等关键步骤保持双精度计算。这种设计确保了算法的数值精度不会显著降低，同时获得了显著的性能提升。
-
-在并行化方面，我们充分利用DCU的并行计算能力，将向量操作和稀疏矩阵向量乘法并行化执行。特别地，我们实现了批量化并行操作，能够同时处理多个向量运算，大幅提升了并行效率。
-
 ### 2.2 算子进一步优化
-我们对比较重要、耗时长的DCU算子进行了细致优化，以期能够发挥性能。
-以`daxay`算子的优化为例。通过对参数添加` __restrict__`标识符，我们告诉编译器指针没有重叠，允许其进行更激进的优化,(如向量化等)，提升了并行程度。用`fma`单个指令替换乘加两个指令，提升精度的同时也减少了指令开销。
+
+在将CPU迁移到DCU后，我们首要考虑的便是对算子的进一步极致优化。原因有二：一，一开始的算子只是为了做一个初步的检验，试探DCU能不能达到相比CPU的可观性能优化，因此比较粗糙，**优化空间很大**；二，基础算子的优化几乎不会和上层算法优化产生冲突，两者可以并行执行，且工作量小。
+
+我们主要针对以下几个方面对算子进行优化：调度优化产满Occupancy；采用树状归约提升性能；采用hipSparse高性能库；其他工程优化。
+
+#### 2.2.1 算子调度优化
+
 在`dcu`函数的调用上，我们先计算出最少需要的线程块数同时限制最大线程块数，避免资源浪费，并且提高 ​​SM 利用率。
 优化dcu算子和未优化版本的比较结果分析：
+
+$$
+\text{Occupancy} = 
+\frac{\text{Active warps per SM}}{\text{Maximum warps per SM}}
+$$
+
+$$
+B_{\text{active}} =
+\min\!\left(
+\left\lfloor \frac{R_{\text{SM}}}{R_{\text{block}}} \right\rfloor,
+\left\lfloor \frac{S_{\text{SM}}}{S_{\text{block}}} \right\rfloor,
+\left\lfloor \frac{T_{\text{SM}}}{T_b} \right\rfloor,
+B_{\max}
+\right)
+$$
+
+其中：
+- $ R_{\text{SM}} $：每个 SM 可用寄存器总数  
+- $ R_{\text{block}} $：每个 block 使用寄存器数  
+- $ S_{\text{SM}} $：每个 SM 可用共享内存大小  
+- $ S_{\text{block}} $：每个 block 使用共享内存大小  
+- $ T_{\text{SM}}$：每个 SM 可支持的最大线程数  
+- $ B_{\max} $：每个 SM 的最大 block 数
+
+#### 2.2.2 树状归约
+
+
+#### 2.2.3 采用hipSparse高性能库
+
+我们采用了hipSparse高性能库来进行`SpMV`（稀疏矩阵向量乘）的计算。在调用时，我们发现对稀疏矩阵进行提前处理能大大提升计算速度：
+
+```
+// 获取buffer size
+hipsparseSpMV_bufferSize(hipsparse_handle,
+                            HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                            &hipsparse_alpha,
+                            hipsparse_matA,
+                            desc_d_x_d,
+                            &hipsparse_beta,
+                            desc_d_r0,
+                            HIP_R_64F,
+                            HIP_SPARSE_ALGR,
+                            &hipsparse_bufferSize);
+
+// 根据获得的 buffer size 分配相应的缓存
+hipMalloc(&hipsparse_dBuffer, hipsparse_bufferSize);
+
+// 对主矩阵进行预处理
+hipsparseSpMV_preprocess(hipsparse_handle,
+                            HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                            &hipsparse_alpha,
+                            hipsparse_matA,
+                            desc_d_x_d,
+                            &hipsparse_beta,
+                            desc_d_r0,
+                            HIP_R_64F,
+                            HIP_SPARSE_ALGR,
+                            &hipsparse_dBuffer);
+
+...............
+
+// 正式进行向量乘
+T alpha = T(1), beta = T(0);
+hipsparseSpMV(handle,
+                HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                &alpha,
+                matA,
+                vecX,
+                &beta,
+                vecY,
+                hip_type_of<T>(),
+                HIP_SPARSE_ALGR,
+                &dBuffer);
+```
+
+#### 2.2.4 其他工程优化
+
+我们对比较重要、耗时长的DCU算子进行了细致优化，以期能够发挥性能。
+以`daxay`算子的优化为例。通过对参数添加` __restrict__`标识符，我们告诉编译器指针没有重叠，允许其进行更激进的优化,(如向量化等)，提升了并行程度。用`float4`，`double2`进行向量化处理，提高内存运输速度。
+
 
 | File | Iters | Time per iter (ms) | Shape | Ref_time (ms) | Cur_time (ms) | Speedup | Score |
 |------|-------|-------------------|-------|---------------|---------------|---------|-------|
