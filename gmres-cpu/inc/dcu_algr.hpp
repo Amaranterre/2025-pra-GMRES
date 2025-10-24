@@ -95,7 +95,7 @@ template<typename T>
 void orthogonalize_steps_dcu(
     T* d_r0, const T* V, 
     T* dp_buffer_1, T* dp_buffer_2,
-    T* alphas, T* d_tmp_H,
+    T* d_tmp_H,
     int N, int steps
 );
 
@@ -124,6 +124,40 @@ __device__ inline T warp_reduce(T val, Op op) {
         val =  op(val, other);
     }
     return val;
+}
+
+template<typename T>
+void DEBUG_print_device_mem(T* mem, int len) {
+    if (len <= 0) {
+        printf("[DEBUG] Invalid length: %d\n", len);
+        return;
+    }
+
+    T* buffer = (T*) malloc(len * sizeof(T));
+    if (!buffer) {
+        printf("[DEBUG] Failed to allocate host buffer.\n");
+        return;
+    }
+
+    hipDeviceSynchronize();
+    hipMemcpy(buffer, mem, len * sizeof(T), hipMemcpyDeviceToHost);
+    hipDeviceSynchronize();
+
+    // 输出前 10 个元素
+    printf("[DEBUG] Device memory (first %d elements):\n", (len < 10) ? len : 10);
+    for (int i = 0; i < len && i < RESTART_TIMES + 1; i++) {
+        if constexpr (std::is_same<T, double>::value)
+            printf("%8.5f ", buffer[i]);
+        else if constexpr (std::is_same<T, float>::value)
+            printf("%8.5f ", buffer[i]);
+        else if constexpr (std::is_integral<T>::value)
+            printf("%d ", buffer[i]);
+        else
+            printf("<?> ");
+    }
+    printf("\n");
+
+    free(buffer);
 }
 
 template<typename T, typename Op>

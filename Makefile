@@ -1,15 +1,15 @@
-CXX=hipcc
-CXX_CFLAGS=-O2 -w -std=c++14
-CXX_LDFLAGS=
+CXX = hipcc
+
+# 默认编译参数（release）
+CXX_CFLAGS = -O2 -w -std=c++14
+CXX_LDFLAGS =
 
 DIR_OBJ = gmres-cpu/obj
 DIR_SRC = gmres-cpu/src
 DIR_INC = gmres-cpu/inc
 
 CPP_SRCS := $(wildcard $(DIR_SRC)/*.cpp)
-# 主程序源文件（排除 test.cpp）
 MAIN_SRCS := $(filter-out $(DIR_SRC)/test.cpp, $(CPP_SRCS))
-# 测试用源文件（排除 main.cpp）
 TEST_SRCS := $(filter-out $(DIR_SRC)/main.cpp, $(CPP_SRCS))
 
 AOBJS := $(patsubst $(DIR_SRC)/%.cpp, $(DIR_OBJ)/%.o, $(MAIN_SRCS))
@@ -23,9 +23,19 @@ INCLUDES = -I./$(DIR_INC)
 PROG = gmres
 TEST = test
 
-# 默认目标：只生成主程序
+# 默认目标
 all: $(PROG)
 
+# =======================
+# 调试模式：make debug
+# =======================
+debug: CXX_CFLAGS = -g -O0 -DDEBUG -std=c++14 -w
+debug: clean $(PROG)
+	@echo "✅ Build finished with DEBUG mode."
+
+# =======================
+# 通用编译规则
+# =======================
 $(DIR_OBJ)/%.o: $(DIR_SRC)/%.cpp
 	@mkdir -p $(DIR_OBJ)
 	$(CXX) -c $(CXX_CFLAGS) $(INCLUDES) $< -o $@
@@ -33,7 +43,6 @@ $(DIR_OBJ)/%.o: $(DIR_SRC)/%.cpp
 $(PROG): $(AOBJS)
 	$(CXX) $(CXX_CFLAGS) $(INCLUDES) $^ -o $@ $(LIBS)
 
-# 单独生成 test，可执行 make test
 $(TEST): $(DIR_SRC)/test.cpp $(TOBJS) $(DEPS)
 	$(CXX) $(CXX_CFLAGS) $(INCLUDES) $(TOBJS) -o $@ $(LIBS)
 

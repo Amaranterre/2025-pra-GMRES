@@ -291,7 +291,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     /****GMRES计算过程****/
     do
     {
-        // ==========外迭代============
+                // ==========外迭代============
         spmv_dcu<double>(
             d_rows, d_cols, d_vals,
             d_x_d, V, N, ncols, nnz, 
@@ -375,7 +375,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             // 对 q_d_r0 进行正交化
             orthogonalize_steps_dcu<float>(
                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                d_alphas, d_tmp_t_H + i * (RESTART_TIMES + 2), N, i
+                d_tmp_t_H + i * (RESTART_TIMES + 2), N, i
             );
 
 
@@ -417,12 +417,12 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
                         if (h_tmp_H[cur_i * (RESTART_TIMES + 2) + cur_i + 1] < REORTHOGONALIZE_THRESHOLD * h_prev_norm[0]) {
                             orthogonalize_steps_dcu<float>(
                                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                                d_alphas, d_tmp_t_H_dummy, N, cur_i
+                                d_tmp_t_H_dummy + group_idx, N, cur_i
                             );
 
-                            daxpy_dcu<float>(1.0, d_tmp_t_H_dummy, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
+                            daxpy_dcu<float>(1.0, d_tmp_t_H_dummy + group_idx, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
                             
-                            calculateNorm_dcu<float>(
+                                                        calculateNorm_dcu<float>(
                                 q_d_r0, 
                                 (float* ) f64_norm_buf1, 
                                 (float* ) f64_norm_buf2,
@@ -486,7 +486,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
             desc_d_x_d, desc_V[0], hipsparse_dBuffer,
             hipsparse_handle, hipsparse_matA
         );
-
+        
         alpha = -1.0;
 
         // TODO (Shiver): Consider fusing

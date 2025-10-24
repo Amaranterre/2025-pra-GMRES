@@ -125,7 +125,7 @@ void calculateNorm_dcu(
     while (true) {
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
             // 当需要的归约 block很少 (2, 3)个，直接使用 atomic 一次性归约完毕
-            hipMemsetAsync(buffer_out, 0, 1 * sizeof(T), 0);
+hipMemsetAsync(buffer_out, 0, 1 * sizeof(T), 0);
             reduce_kernel_v2_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN);
             norm_output_kernel<T> <<<1, 1>>>(buffer_out, d_output);
             break;
@@ -296,7 +296,7 @@ void batched_dotProduct_dcu_vec(
     while (true) {
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
             dim3 aBlocks(blocks.x, nbatch, 1);
-            hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
+hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
 
             batched_dotProduct_reduce_kernel_atomic<<<aBlocks, threads>>>(
                 buffer_in, batched_o, curN, nbatch
@@ -358,7 +358,7 @@ void batched_dotProduct_dcu_v2(
         // // When num of block is too small, we choose atomic add
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
             blocks.y = nbatch;
-            hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
+hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
             batched_dotProduct_reduce_kernel_atomic<<<blocks, threads>>>(buffer_in, batched_o, curN, nbatch);
             break;
         }
@@ -552,7 +552,7 @@ template<typename T>
 void orthogonalize_steps_dcu(
     T* d_r0, const T* V, 
     T* batched_buffer_1, T* batched_buffer_2,
-    T* alphas, T* d_tmp_H, 
+    T* d_tmp_H, 
     int N, int steps
 ) { 
     batched_dotProduct_dcu_vec<T>(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, N, steps + 1);
@@ -581,8 +581,8 @@ template void batched_daxpy_dcu<double>(const double, const double*, const doubl
 template void dcopy_dcu<float >(const float*,  float*,  uint);
 template void dcopy_dcu<double>(const double*, double*, uint);
 
-template void orthogonalize_steps_dcu<float >(float*,  const float*,  float*,  float*,  float*,  float*, int, int);
-template void orthogonalize_steps_dcu<double>(double*, const double*, double*, double*, double*, double*, int, int);
+template void orthogonalize_steps_dcu<float >(float*,  const float*,  float*,  float*,  float*, int, int);
+template void orthogonalize_steps_dcu<double>(double*, const double*, double*, double*, double*, int, int);
 
 template void transform_dcu<float, double>(const float* src, double* dst, uint len);
 template void transform_dcu<double, float>(const double* src, float* dst, uint len);
