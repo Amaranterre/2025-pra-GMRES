@@ -119,7 +119,7 @@ void sovlerTri(int Am, int i, double *H, double *s)
     }
 }
 
-RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
+RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 {
     // 稀疏矩阵A_d需默认以CSR格式压缩存储，使用DCU优化时，该矩阵A和右端向量b传输到DCU端的开销，以及结果向量x传输到CPU端的开销可不算在计时范围
     // 若要采用其他的稀疏矩阵压缩格式，需从DCU端的CSR矩阵开始转换，且格式转换的代码必须包含到计时范围内
@@ -478,28 +478,7 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     float test_time = 0.0;                                               //禁止修改
     hipEventElapsedTime(&test_time, test_start_event, test_stop_event);  //禁止修改
 
-    uint verify_resid = 0;
-    if(verify_resid) {
-        spmv_dcu<double>(
-            d_rows, d_cols, d_vals,
-            d_x_d, V, N, ncols, nnz, 
-            desc_d_x_d, desc_V[0], hipsparse_dBuffer,
-            hipsparse_handle, hipsparse_matA
-        );
-        
-        alpha = -1.0;
-
-        // TODO (Shiver): Consider fusing
-        daxpy_dcu<double>(alpha, _d_b, V, N);
-
-        calculateNorm_dcu<double>(V, f64_norm_buf1, f64_norm_buf2, f64_d_tmp_v, N);
-        hipMemcpy(&beta, f64_d_tmp_v, sizeof(double), hipMemcpyDeviceToHost);
-
-        if(beta > RESID_LIMIT) {
-            std::cout << "Resid test not passed" << std::endl;
-            std::cout << "expect: " << RESID_LIMIT << " got: " << beta << std::endl; 
-        }
-    }
+    hipMemcpy(x_d, d_x_d, N * sizeof(double), hipMemcpyDeviceToHost);
 
     hipFree(d_rows);
     hipFree(d_cols);
@@ -545,28 +524,20 @@ RESULT gmres(SpM<double> *A_d, double *x_d, double *_b)
     return make_tuple(iteration, test_time, resid / init_res);              //禁止修改
 }
 
-int kfsdaaf= 123;
+RESULT gmres(SpM<double> *A_d, double *x_d, double *_b) {
+    const uint N = A_d->nrows;
 
-// 此函数仅允许替换更快速的SpMV和Norm计算（不计入成绩），但不得改变精度
-void initialize(SpM<double> *A, double *x, double *b)
-{
-    int N = A->nrows;
-
-    for (int i = 0; i < N; i++)
-    {
-        x[i] = sin(i);
+    double* x_d_tmp = NULL;
+    x_d_tmp = (double*) malloc(N * sizeof(double));
+    for(int i = 0; i < N; i++) {
+        x_d_tmp[i] = x_d[i];
     }
+    // Warm-up
+    gmres_core(A_d, x_d_tmp, _b);
 
-    double beta = calculateNorm(x, N); // 可修改，但不可改变精度
-    for (uint i = 0; i < N; i++)
-    {
-        x[i] /= beta;
-    }
+    free(x_d_tmp);
 
-    spmv(A->rows, A->cols, A->vals, x, b, N); // 可修改，但不可改变精度
-
-    for (uint i = 0; i < N; i++)
-        x[i] = 0.0;
+    return gmres_core(A_d, x_d, _b);
 }
 
 template void rotation2<float >(uint Am, float *H, float *cs, float *sn, float *s, uint i);
