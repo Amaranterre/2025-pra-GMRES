@@ -4,6 +4,7 @@
 #include <iostream>
 #include <vector>
 #include <tuple>
+#include "sparseMatrix.hpp"
 
 using RESULT=std::tuple<int, float, double>;
 

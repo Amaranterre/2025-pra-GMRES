@@ -449,9 +449,10 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
                     resid = std::abs(s[cur_i + 1]);
+                    std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
-                if (resid <= RESID_LIMIT) {
+                if (resid <= RESID_LIMIT * 0.85) {
                     break;
                 }
             }
@@ -467,7 +468,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
         hipMemcpy(d_s, s, (i + 1) * sizeof(double), hipMemcpyHostToDevice);
         batched_daxpy_dcu<double>(1, d_s, V, d_x_d, N, (i + 1));
-    } while (resid > RESID_LIMIT && iteration <= ITERATION_LIMIT);
+    } while (resid > RESID_LIMIT * 0.85 && iteration <= ITERATION_LIMIT);
 
     // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
     // std::chrono::duration<float, std::milli> duration = stop - start;       //禁止修改
