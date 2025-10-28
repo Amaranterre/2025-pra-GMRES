@@ -29,6 +29,41 @@ static constexpr warp_mask_t FULL_WARP_MASK = 0xffffffffu;
 #define WARP_SIZE 64
 #define NUM_SM 120
 
+#define HIPSPARSE_CHECK(status)                                           \
+    do {                                                                  \
+        hipsparseStatus_t _status = (status);                             \
+        if (_status != HIPSPARSE_STATUS_SUCCESS) {                        \
+            std::cerr << "hipSPARSE error: " << hipsparseGetErrorString(_status) \
+                      << " at " << __FILE__ << ":" << __LINE__ << std::endl; \
+            exit(EXIT_FAILURE);                                           \
+        }                                                                 \
+    } while (0)
+
+inline const char* hipsparseGetErrorString(hipsparseStatus_t status) {
+    switch (status) {
+        case HIPSPARSE_STATUS_SUCCESS:
+            return "HIPSPARSE_STATUS_SUCCESS";
+        case HIPSPARSE_STATUS_NOT_INITIALIZED:
+            return "HIPSPARSE_STATUS_NOT_INITIALIZED";
+        case HIPSPARSE_STATUS_ALLOC_FAILED:
+            return "HIPSPARSE_STATUS_ALLOC_FAILED";
+        case HIPSPARSE_STATUS_INVALID_VALUE:
+            return "HIPSPARSE_STATUS_INVALID_VALUE";
+        case HIPSPARSE_STATUS_ARCH_MISMATCH:
+            return "HIPSPARSE_STATUS_ARCH_MISMATCH";
+        case HIPSPARSE_STATUS_MAPPING_ERROR:
+            return "HIPSPARSE_STATUS_MAPPING_ERROR";
+        case HIPSPARSE_STATUS_EXECUTION_FAILED:
+            return "HIPSPARSE_STATUS_EXECUTION_FAILED";
+        case HIPSPARSE_STATUS_INTERNAL_ERROR:
+            return "HIPSPARSE_STATUS_INTERNAL_ERROR";
+        case HIPSPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED:
+            return "HIPSPARSE_STATUS_MATRIX_TYPE_NOT_SUPPORTED";
+        default:
+            return "Unknown hipSPARSE error";
+    }
+}
+
 template<typename T> struct Plus {
   GPU_DEV inline T operator()(const T& a, const T& b) const { return a + b; }
   static __host__ __device__ constexpr T identity(){ return T(0); }

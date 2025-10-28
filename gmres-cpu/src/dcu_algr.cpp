@@ -383,7 +383,7 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
           hipsparseDnVecDescr_t vecX, hipsparseDnVecDescr_t vecY, void* dBuffer,
           hipsparseHandle_t handle, hipsparseSpMatDescr_t matA) {
     T alpha = T(1), beta = T(0);
-    hipsparseSpMV(handle,
+    HIPSPARSE_CHECK(hipsparseSpMV(handle,
                   HIPSPARSE_OPERATION_NON_TRANSPOSE,
                   &alpha,
                   matA,
@@ -392,7 +392,7 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
                   vecY,
                   hip_type_of<T>(),
                   HIP_SPARSE_ALGR,
-                  &dBuffer);
+                  &dBuffer));
 }
 
 template<typename T>

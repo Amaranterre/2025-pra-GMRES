@@ -246,10 +246,23 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
     hipsparseDnVecDescr_t desc_V[RESTART_TIMES + 2];
 
     for(int i = 0; i < RESTART_TIMES + 2; i++) {
-        hipsparseCreateDnVec(&desc_V[i], ncols, (void*) ( V + i * N), HIP_R_64F);
+        hipsparseCreateDnVec(&desc_V[i], N, (void*) ( V + i * N), HIP_R_64F);
+    }
+
+    hipsparseDnVecDescr_t desc_q_V[RESTART_TIMES + 2];
+
+    for(int i = 0; i < RESTART_TIMES + 2; i++) {
+        hipsparseCreateDnVec(&desc_q_V[i], N, (void*) ( q_V + i * N), HIP_R_32F);
     }
 
     double hipsparse_alpha = 1.0, hipsparse_beta = 0.0;
+    float hipsparse_alpha_32 = 1.0, hipsparse_beta_32 = 0.0;
+
+    // =======如果已移植为DCU代码，请更换为下列计时==========
+    hipEvent_t test_start_event, test_stop_event;
+    hipEventCreate(&test_start_event);
+    hipEventCreate(&test_stop_event);
+    hipEventRecord(test_start_event, 0);
 
     size_t hipsparse_bufferSize = 0;
     void* hipsparse_dBuffer = nullptr;
@@ -277,14 +290,47 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                              HIP_SPARSE_ALGR,
                              &hipsparse_dBuffer);
 
+    float* d_vals_f32 = NULL;
+    hipMalloc((void **) &d_vals_f32, nnz * sizeof(float));
+    transform_dcu<double, float>(d_vals, d_vals_f32, nnz);
+    hipDeviceSynchronize();
+
+    hipsparseSpMatDescr_t hipsparse_matA_f32;
+    hipsparseCreateCsr(&hipsparse_matA_f32,
+                       nrows, ncols, nnz,
+                       (void*)d_rows, (void*)d_cols, (void*)d_vals_f32,
+                       HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_32I,
+                       HIPSPARSE_INDEX_BASE_ZERO,
+                       HIP_R_32F);
+
+    size_t hipsparse_bufferSize_f32 = 0;
+    void* hipsparse_dBuffer_f32 = nullptr;
+    hipsparseSpMV_bufferSize(hipsparse_handle,
+                             HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                             &hipsparse_alpha_32,
+                             hipsparse_matA_f32,
+                             desc_q_V[0],
+                             &hipsparse_beta_32,
+                             desc_q_V[1],
+                             HIP_R_32F,
+                             HIP_SPARSE_ALGR,
+                             &hipsparse_bufferSize_f32);
+
+    hipMalloc(&hipsparse_dBuffer_f32, hipsparse_bufferSize_f32);
+
+    hipsparseSpMV_preprocess(hipsparse_handle,
+                             HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                             &hipsparse_alpha_32,
+                             hipsparse_matA_f32,
+                             desc_q_V[0],
+                             &hipsparse_beta_32,
+                             desc_q_V[1],
+                             HIP_R_32F,
+                             HIP_SPARSE_ALGR,
+                             &hipsparse_dBuffer_f32);
 
 
 
-    // =======如果已移植为DCU代码，请更换为下列计时==========
-    hipEvent_t test_start_event, test_stop_event;
-    hipEventCreate(&test_start_event);
-    hipEventCreate(&test_stop_event);
-    hipEventRecord(test_start_event, 0);
 
     // 任何对稀疏矩阵的预处理操作，如稀疏矩阵压缩格式转换、非零元数组或向量的精度转换、稀疏矩阵的非零元特征计算等，均需放在计时范围内，相关内存申请和释放除外
 
@@ -303,12 +349,19 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
         // TODO (Shiver): Consider fusing
         daxpy_dcu<double>(alpha, _d_b, V, N);
+        
 
         calculateNorm_dcu<double>(V, f64_norm_buf1, f64_norm_buf2, f64_d_tmp_v, N);
+
         hipMemcpy(&beta, f64_d_tmp_v, sizeof(double), hipMemcpyDeviceToHost);
+
+        if(beta < (1e-6 - 5e-9) * init_res) {
+            break;
+        }
 
         alpha = -1.0 / beta;
         dscal_dcu<double>(alpha, V, N);
+        transform_dcu<double, float>(V, q_V, N);
 
         // 初始化残差向量
         // We choose to fill s[1:RESTART_TIMES]
@@ -318,7 +371,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
         resid = std::abs(beta);
         i = -1;
 
-        if (resid <= RESID_LIMIT || iteration >= ITERATION_LIMIT)
+        if (iteration >= ITERATION_LIMIT)
         {
             break;
         }
@@ -348,18 +401,13 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
             uint need_reorth = (work_idx == (GROUP_SIZE - 1) || (i + 1 >= RESTART_TIMES));
 
             // 使用 hipSparse的 spmv 实现
-            spmv_dcu<double>(
-                d_rows, d_cols, d_vals,
-                V + i * N, d_r0, N, ncols, nnz, 
-                desc_V[i], desc_V[i + 1], hipsparse_dBuffer,
-                hipsparse_handle, hipsparse_matA
+            spmv_dcu<float>(
+                d_rows, d_cols, d_vals_f32,
+                q_V + i * N, q_d_r0, N, ncols, nnz, 
+                desc_q_V[i], desc_q_V[i + 1], hipsparse_dBuffer_f32,
+                hipsparse_handle, hipsparse_matA_f32
             );
 
-            // 降精度： double -> float
-            transform_dcu<double, float>(d_r0, q_d_r0, N);
-            if(i == 0) {
-                transform_dcu<double, float>(V + i * N, q_V + i * N, N);
-            }
             
             // 我们只会在每组末尾进行重正交化，因此这时需要计算重正交前的norm，与重正交后的norm作对比
             if(need_reorth) {
@@ -390,7 +438,6 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
             if(!end_of_group) {
                 d_divide_dcu<float>(d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1), q_d_r0, N);
-                transform_dcu<float, double>(q_d_r0, d_r0, N);                
             }
 
             // 在组的末尾计算 residue，并进行重正交化
@@ -422,7 +469,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                             daxpy_dcu<float>(1.0, d_tmp_t_H_dummy + group_idx, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
                             
-                                                        calculateNorm_dcu<float>(
+                            calculateNorm_dcu<float>(
                                 q_d_r0, 
                                 (float* ) f64_norm_buf1, 
                                 (float* ) f64_norm_buf2,
@@ -449,10 +496,10 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
                     resid = std::abs(s[cur_i + 1]);
-                    std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
+                    // std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
-                if (resid <= RESID_LIMIT * 0.85) {
+                if (resid <= RESID_LIMIT) {
                     break;
                 }
             }
@@ -466,9 +513,11 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
         // 求解上三角系统
         sovlerTri(RESTART_TIMES, i, H, s);
 
+        transform_dcu<float, double>(q_V, V, (i+1)*N);
+
         hipMemcpy(d_s, s, (i + 1) * sizeof(double), hipMemcpyHostToDevice);
         batched_daxpy_dcu<double>(1, d_s, V, d_x_d, N, (i + 1));
-    } while (resid > RESID_LIMIT * 0.85 && iteration <= ITERATION_LIMIT);
+    } while (iteration <= ITERATION_LIMIT);
 
     // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改
     // std::chrono::duration<float, std::milli> duration = stop - start;       //禁止修改
@@ -504,11 +553,12 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
     hipFree(s);hipFree(V);
     hipsparseDestroy(hipsparse_handle);
     hipsparseDestroySpMat(hipsparse_matA);
+    hipsparseDestroySpMat(hipsparse_matA_f32);
     hipsparseDestroyDnVec(desc_d_x_d);
     hipsparseDestroyDnVec(desc_d_r0);
     for(int i = 0; i < RESTART_TIMES + 1; i++) {
         hipsparseDestroyDnVec(desc_V[i]);
-
+        hipsparseDestroyDnVec(desc_q_V[i]);
     }
 
     hipFree(d_tmp_t_H);
