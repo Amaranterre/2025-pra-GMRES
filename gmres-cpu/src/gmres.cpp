@@ -499,7 +499,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                     // std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
-                if (resid <= RESID_LIMIT) {
+                if (resid <= RESID_LIMIT * 0.99) {
                     break;
                 }
             }
