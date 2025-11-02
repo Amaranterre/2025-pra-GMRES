@@ -31,5 +31,11 @@ int main() {
               << prop.maxThreadsDim[2] << std::endl;
     std::cout << "L2 cache size: " << prop.l2CacheSize << " bytes" << std::endl;
 
+    printf("Memory Clock Rate (KHz): %d\n", prop.memoryClockRate);
+    printf("Memory Bus Width (bits): %d\n", prop.memoryBusWidth);
+
+    float bandwidth = 2.0f * prop.memoryClockRate * (prop.memoryBusWidth / 8) / 1e6f; // GB/s
+    printf("Theoretical Bandwidth: %.2f GB/s\n", bandwidth);
+
     return 0;
 }

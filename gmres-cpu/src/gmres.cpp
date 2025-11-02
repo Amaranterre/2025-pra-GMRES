@@ -464,10 +464,10 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                         if (h_tmp_H[cur_i * (RESTART_TIMES + 2) + cur_i + 1] < REORTHOGONALIZE_THRESHOLD * h_prev_norm[0]) {
                             orthogonalize_steps_dcu<float>(
                                 q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                                d_tmp_t_H_dummy + group_idx, N, cur_i
+                                d_tmp_t_H_dummy, N, cur_i
                             );
 
-                            daxpy_dcu<float>(1.0, d_tmp_t_H_dummy + group_idx, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
+                            daxpy_dcu<float>(1.0, d_tmp_t_H_dummy, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
                             
                             calculateNorm_dcu<float>(
                                 q_d_r0, 
@@ -496,7 +496,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
                     resid = std::abs(s[cur_i + 1]);
-                    // std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
+// std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
                 if (resid <= RESID_LIMIT * 0.99) {

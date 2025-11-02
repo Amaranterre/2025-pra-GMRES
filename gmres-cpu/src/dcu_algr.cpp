@@ -178,24 +178,42 @@ struct VecType;
 template<> struct VecType<float>  { using type = float4; static constexpr int width = 4; };
 template<> struct VecType<double> { using type = double2; static constexpr int width = 2; };
 
-template<typename T>
+template<typename T, uint BLOCK_SIZE>
 __global__ void batched_dotProduct_kernel_vec(
     const T* __restrict__ x,
     const T* __restrict__ batched_y,
     T* __restrict__ partial,
     const uint N, const uint nbatch
 ) {
+    static_assert(BLOCK_SIZE % WARP_SIZE == 0,
+                    "BLOCK_SIZE must be a multiple of WARP_SIZE.");
+
+    constexpr uint NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
+    const uint warp_id = threadIdx.x / WARP_SIZE;
+    const uint lane = threadIdx.x % WARP_SIZE;
+
     using VecT = typename VecType<T>::type;
     constexpr int W = VecType<T>::width;
+
+    extern __shared__ unsigned char smem[];
+    T* s_warp_sums= (T*) smem;
+
 
     const uint vecN = N / W; 
     const uint l_tid = threadIdx.x;
     const uint g_tid = blockIdx.x * blockDim.x + l_tid;
 
     const VecT* __restrict__ xv = reinterpret_cast<const VecT*>(x);
-    VecT x_vec = xv[g_tid];
+    VecT x_vec;
+    if(g_tid < vecN) {
+        x_vec = xv[g_tid];
+    } else {
+        x_vec = VecT(0);
+    }
+
     const T* x_s = reinterpret_cast<const T*>(&x_vec);
 
+#pragma unroll
     for (uint b = 0; b < nbatch; ++b) {
         T sum = T(0);
 
@@ -210,19 +228,42 @@ __global__ void batched_dotProduct_kernel_vec(
                 sum += x_s[k] * y_s[k];
             }
         }
-        T block_sum = block_reduce_256<T>(sum, Plus<T>());
 
+        sum = warp_reduce(sum, Plus<T>());
+        if(lane == 0) {
+            s_warp_sums[b * NUM_WARPS + warp_id] = sum;
+        }
+        
         if (l_tid == 0) {
             if (blockIdx.x == 0) {
                 T tail = T(0);
+                // TODO (shiver): Parallelize This place
                 for (uint i = vecN * W; i < N; ++i) {
                     tail += x[i] * batched_y[i + b * N];
                 }
-                block_sum += tail;
+                s_warp_sums[b * NUM_WARPS + warp_id] += tail;
             }
-            partial[blockIdx.x + b * gridDim.x] = block_sum;
         }
     }
+
+    __syncthreads();
+
+    if (threadIdx.x < NUM_WARPS) {
+#pragma unroll
+        for(int b = 0; b < nbatch; b++) {
+            T val = s_warp_sums[threadIdx.x + b * NUM_WARPS];
+            #pragma unroll
+            for(int offset = NUM_WARPS / 2; offset > 0; offset >>= 1) {
+                T other = __shfl_down(val, offset);
+                val = val + other;
+            }
+            if(threadIdx.x == 0) {
+                partial[blockIdx.x + b * gridDim.x] = val;            
+            }
+        }
+
+    }
+            
 }
 
 template<typename T>
@@ -277,9 +318,11 @@ void batched_dotProduct_dcu_vec(
 
     dim3 blocks(std::max(1u, (vecN + threads.x - 1) / threads.x));
 
-    size_t shmem_bytes_for_reduce = 0;
+    constexpr uint NUM_WARPS = DOTPRODUCT_BLOCK_SIZE / WARP_SIZE;
+    size_t shmem_bytes_for_reduce = NUM_WARPS * nbatch * sizeof(T);
 
-    batched_dotProduct_kernel_vec<T><<<blocks, threads, shmem_bytes_for_reduce>>>(
+
+    batched_dotProduct_kernel_vec<T, DOTPRODUCT_BLOCK_SIZE><<<blocks, threads, shmem_bytes_for_reduce>>>(
         x, batched_y, (blocks.x == 1 ? batched_o : batched_buffer_1), N, nbatch
     );
     if (blocks.x == 1) {
