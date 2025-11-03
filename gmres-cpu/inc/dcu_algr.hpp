@@ -76,7 +76,7 @@ const int ATOMIC_REDUCE_THRESHOLD = 4;
  * be power of 2
  */
 const int MAX_BLOCK_SIZE = 256;
-const int NORM_BLOCK_SIZE = 256;
+const int NORM_BLOCK_SIZE = 1024;
 const int DOTPRODUCT_BLOCK_SIZE = 256;
 
 const int GROUP_SIZE = 3;

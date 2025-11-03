@@ -43,7 +43,8 @@ void d_divide_dcu(
 
 
 template<typename T>
-__global__ void reduce_kernel_v2(
+__global__  __launch_bounds__(NORM_BLOCK_SIZE)
+void reduce_kernel_v2(
     const T* __restrict__ vals, 
     T* __restrict__ output, 
     const uint N
@@ -52,7 +53,7 @@ __global__ void reduce_kernel_v2(
     unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
     unsigned int bid = blockIdx.x;
 
-    T val = block_reduce_256<T>(g_tid < N ? vals[g_tid] : T(0), Plus<T>());
+    T val = block_reduce<T>(g_tid < N ? vals[g_tid] : T(0), Plus<T>());
 
     if (tid == 0) {
         output[bid] = val;
@@ -60,7 +61,8 @@ __global__ void reduce_kernel_v2(
 }
 
 template<typename T>
-__global__ void reduce_kernel_v2_atomic(
+__global__  __launch_bounds__(NORM_BLOCK_SIZE)
+void reduce_kernel_v2_atomic(
     const T* __restrict__ vals, 
     T* __restrict__ output, 
     const uint N
@@ -69,7 +71,7 @@ __global__ void reduce_kernel_v2_atomic(
     unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
     unsigned int bid = blockIdx.x;
 
-    T val = block_reduce_256<T>(g_tid < N ? vals[g_tid] : T(0), Plus<T>());
+    T val = block_reduce<T>(g_tid < N ? vals[g_tid] : T(0), Plus<T>());
 
     if (tid == 0) {
         atomicAdd(output, val);
@@ -77,7 +79,8 @@ __global__ void reduce_kernel_v2_atomic(
 }
 
 template<typename T, uint BLOCK_SIZE>
-__global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T *o) {
+__global__ __launch_bounds__(NORM_BLOCK_SIZE)
+void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T *o) {
     static_assert(BLOCK_SIZE % WARP_SIZE == 0,
                 "BLOCK_SIZE must be a multiple of WARP_SIZE.");
     static_assert(BLOCK_SIZE / WARP_SIZE <= WARP_SIZE,
