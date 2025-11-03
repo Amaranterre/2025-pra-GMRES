@@ -22,6 +22,6 @@ cd tracing
 
 MATRIX_PATH="/work/home/xdzs2025_cnssoi/private/shiver/GMRES_ORIGIN/sparseMatrixSet/mtx35.bin"
 
-hipprof --hip-trace ../gmres ${MATRIX_PATH}
+hipprof ../gmres ${MATRIX_PATH}
 
 echo "Profiling finished."

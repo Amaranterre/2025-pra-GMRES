@@ -76,13 +76,41 @@ __global__ void reduce_kernel_v2_atomic(
     }
 }
 
-template<typename T>
+template<typename T, uint BLOCK_SIZE>
 __global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T *o) {
-    __shared__ T reduction[NORM_BLOCK_SIZE];
+    static_assert(BLOCK_SIZE % WARP_SIZE == 0,
+                "BLOCK_SIZE must be a multiple of WARP_SIZE.");
+    static_assert(BLOCK_SIZE / WARP_SIZE <= WARP_SIZE,
+                "Number of warps in a block should be less than warps size, so it can be warp reduced");
 
-    unsigned int l_tid = threadIdx.x;
-    unsigned int i = blockIdx.x * blockDim.x + l_tid;
-    T val = block_reduce_256<T>((i < N) ? vec[i] * vec[i] : T(0), Plus<T>());
+    extern __shared__ unsigned char smem[];
+    T* s_warp_sums = (T*) smem;
+
+    constexpr uint NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
+    const uint l_tid = threadIdx.x;
+    const uint i = blockIdx.x * blockDim.x + l_tid;
+    const uint lane = threadIdx.x % WARP_SIZE;
+    const uint warp_id = threadIdx.x / WARP_SIZE;
+
+    T val = (i<N) ? vec[i] : T(0);
+    T other;
+
+    val = warp_reduce(val * val, Plus<T>());
+
+    if(lane == 0) {
+        s_warp_sums[warp_id] = val;
+    }
+    __syncthreads();
+
+    if (threadIdx.x < NUM_WARPS) {
+        val = s_warp_sums[threadIdx.x];
+
+#pragma unroll
+        for(int offset = NUM_WARPS / 2; offset > 0; offset >>= 1) {
+            other = __shfl_down(val, offset);
+            val = val + other;
+        }
+    }
 
     if (l_tid == 0) {
         o[blockIdx.x] = val;
@@ -102,12 +130,20 @@ void calculateNorm_dcu(
     T* d_output,
     uint N
 ) {
+    static_assert(NORM_BLOCK_SIZE % WARP_SIZE == 0,
+                "BLOCK_SIZE must be a multiple of WARP_SIZE.");
+    static_assert(NORM_BLOCK_SIZE / WARP_SIZE <= WARP_SIZE,
+                "Number of warps in a block should be less than warps size, so it can be warp reduced");
+
+    constexpr uint NUM_WARPS = NORM_BLOCK_SIZE / WARP_SIZE;
+    constexpr uint smem_size = NUM_WARPS * sizeof(T);
+
     dim3 threads(NORM_BLOCK_SIZE); 
     dim3 blocks((N + threads.x - 1) / threads.x);
 
     T total_sum = T(0);
 
-    calculateNorm_kernel<T><<<blocks, threads>>>(vec, N, buffer_1);
+    calculateNorm_kernel<T, NORM_BLOCK_SIZE><<<blocks, threads, smem_size>>>(vec, N, buffer_1);
 
     // Then reduce
     uint curN = blocks.x;

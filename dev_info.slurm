@@ -10,18 +10,6 @@
 #SBATCH --cpus-per-task=3		    #指定每个进程的CPU数，最大不超过3
 #SBATCH --gres=dcu:1
 
-module purge
-module load compiler/gcc/12.2.0
-module load compiler/dtk/24.04
+hipcc info.cpp -o tmp_info
 
-
-make clean && make
-
-mkdir -p tracing
-cd tracing
-
-MATRIX_PATH="/work/home/xdzs2025_cnssoi/private/shiver/GMRES_ORIGIN/sparseMatrixSet/mtx27.bin"
-
-hipprof --hip-trace ../gmres ${MATRIX_PATH}
-
-echo "Profiling finished."
+./tmp_info
