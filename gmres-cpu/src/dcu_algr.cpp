@@ -88,14 +88,15 @@ __global__ void calculateNorm_kernel(const T* __restrict__ vec, const uint N, T 
 
     constexpr uint NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
     const uint l_tid = threadIdx.x;
-    const uint i = blockIdx.x * blockDim.x + l_tid;
+    const uint i = blockIdx.x*2*blockDim.x + l_tid;
     const uint lane = threadIdx.x % WARP_SIZE;
     const uint warp_id = threadIdx.x / WARP_SIZE;
 
     T val = (i<N) ? vec[i] : T(0);
-    T other;
+    T other = ((i+blockDim.x)<N) ? vec[i+blockDim.x] : T(0);
+    val = val*val + other*other;
 
-    val = warp_reduce(val * val, Plus<T>());
+    val = warp_reduce(val, Plus<T>());
 
     if(lane == 0) {
         s_warp_sums[warp_id] = val;
@@ -139,7 +140,8 @@ void calculateNorm_dcu(
     constexpr uint smem_size = NUM_WARPS * sizeof(T);
 
     dim3 threads(NORM_BLOCK_SIZE); 
-    dim3 blocks((N + threads.x - 1) / threads.x);
+    // 让每个block处理 2*BLOCK_SIZE 个元素，这样第一次块内归约，所有的块内线程都可以参与计算
+    dim3 blocks((N + 2*threads.x - 1) / (2*threads.x));
 
     T total_sum = T(0);
 
