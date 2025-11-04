@@ -29,16 +29,21 @@ def parse_gmres_log(file_path):
 
 def compare_results(ref_results, cur_results, top_n=3):
     diffs = []
+    failed_cases = []
     for fname, ref in ref_results.items():
         if fname not in cur_results:
             continue
         cur = cur_results[fname]
 
         iters = cur["iters"]
+        resid = cur["resid"]
         M = cur["M"]
         N = cur["N"]
         time_per_iter = cur["time_ms"] / iters
         score = 1.25 * (1 - cur["time_ms"] / ref["time_ms"])
+
+        if resid > 1e-6:
+            failed_cases.append(fname)
 
         # 加速比（>1 表示 cur 更快）
         speedup = ref["time_ms"] / cur["time_ms"] if cur["time_ms"] > 0 else 0
@@ -58,6 +63,9 @@ def compare_results(ref_results, cur_results, top_n=3):
     for _, _, _, _, ref_time, cur_time, _, _ in diffs:
         score += 1.25 * (1 - cur_time / ref_time)
     print(f"totoal score: {score}")
+    
+    for name in failed_cases:
+        print(f"{name} failed!")
 
 
 if __name__ == "__main__":

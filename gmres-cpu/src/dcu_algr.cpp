@@ -302,27 +302,57 @@ __global__ void batched_dotProduct_kernel_vec(
                 partial[blockIdx.x + b * gridDim.x] = val;            
             }
         }
-
     }
-            
 }
 
-template<typename T>
+template<typename T, uint BLOCK_SIZE>
 __global__ void batched_dotProduct_reduce_kernel_v2(
     const T* __restrict__ vals, 
     T* __restrict__ output, 
     const uint N, const uint nbatch
 ) {
-    unsigned int tid = threadIdx.x;
-    unsigned int g_tid = blockDim.x * blockIdx.x + threadIdx.x;
-    unsigned int bid = blockIdx.x;
+    static_assert(BLOCK_SIZE % WARP_SIZE == 0,
+                    "BLOCK_SIZE must be a multiple of WARP_SIZE.");
 
-    for (int b = 0; b < nbatch; b++) {
-        T val = block_reduce_256<T>(g_tid < N ? vals[g_tid + b * N] : T(0), Plus<T>());
-        if (tid == 0) {
-            output[bid + b * gridDim.x] = val;
+    constexpr uint NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
+    const uint warp_id = threadIdx.x / WARP_SIZE;
+    const uint lane = threadIdx.x % WARP_SIZE;
+
+    extern __shared__ unsigned char smem[];
+    T* s_warp_sums= (T*) smem;
+
+
+    const uint l_tid = threadIdx.x;
+    const uint g_tid = blockIdx.x * blockDim.x + l_tid;
+
+    T val;
+    T sum;
+
+#pragma unroll
+    for (uint b = 0; b < nbatch; ++b) {
+        val = (g_tid<N) ? vals[b*N+g_tid] : T(0);
+
+        sum = warp_reduce(val, Plus<T>());
+        if(lane == 0) {
+            s_warp_sums[b*NUM_WARPS+warp_id] = sum;
         }
-        __syncthreads(); // TODO(shiver): Check necessity
+    }
+
+    __syncthreads();
+
+    if (threadIdx.x < NUM_WARPS) {
+#pragma unroll
+        for(int b = 0; b < nbatch; b++) {
+            T val = s_warp_sums[threadIdx.x + b * NUM_WARPS];
+            #pragma unroll
+            for(int offset = NUM_WARPS / 2; offset > 0; offset >>= 1) {
+                T other = __shfl_down(val, offset);
+                val = val + other;
+            }
+            if(threadIdx.x == 0) {
+                output[blockIdx.x + b * gridDim.x] = val;            
+            }
+        }
     }
 }
 
@@ -389,12 +419,12 @@ hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
         }
 
         if (blocks.x == 1) {
-            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(
+            batched_dotProduct_reduce_kernel_v2<T, DOTPRODUCT_BLOCK_SIZE><<<blocks, threads, shmem_bytes_for_reduce>>>(
                 buffer_in, batched_o, curN, nbatch
             );
             break;
         } else {
-            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(
+            batched_dotProduct_reduce_kernel_v2<T, DOTPRODUCT_BLOCK_SIZE><<<blocks, threads, shmem_bytes_for_reduce>>>(
                 buffer_in, buffer_out, curN, nbatch
             );
         }
@@ -430,6 +460,9 @@ void batched_dotProduct_dcu_v2(
     batched_dotProduct_kernel<T><<<blocks, threads>>>(
         x, batched_y, batched_buffer_1, N, nbatch);
 
+    constexpr uint NUM_WARPS = DOTPRODUCT_BLOCK_SIZE / WARP_SIZE;
+    size_t shmem_bytes_for_reduce = NUM_WARPS * nbatch * sizeof(T);
+
     // Then reduce
     curN = blocks.x;
     blocks.x = (curN + threads.x - 1) / threads.x;
@@ -447,10 +480,14 @@ hipMemsetAsync(batched_o, 0, nbatch * sizeof(T), 0);
             break;
         }
         if(blocks.x == 1) {
-            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, batched_o, curN, nbatch);
+            batched_dotProduct_reduce_kernel_v2<T, DOTPRODUCT_BLOCK_SIZE><<<blocks, threads, shmem_bytes_for_reduce>>>(
+                buffer_in, batched_o, curN, nbatch
+            );
             break;
         } else {
-            batched_dotProduct_reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN, nbatch);
+            batched_dotProduct_reduce_kernel_v2<T, DOTPRODUCT_BLOCK_SIZE><<<blocks, threads, shmem_bytes_for_reduce>>>(
+                buffer_in, buffer_out, curN, nbatch
+            );
 
         }
 

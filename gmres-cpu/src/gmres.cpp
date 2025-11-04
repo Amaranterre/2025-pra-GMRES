@@ -355,7 +355,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
         hipMemcpy(&beta, f64_d_tmp_v, sizeof(double), hipMemcpyDeviceToHost);
 
-        if(beta < (1e-6 - 5e-9) * init_res) {
+        if(beta < (1e-6 - 1e-8) * init_res) {
             break;
         }
 
