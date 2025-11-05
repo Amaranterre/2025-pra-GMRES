@@ -517,7 +517,8 @@ void spmv_dcu(const uint* d_rowPtr, const uint* d_colInd, const T* d_values,
 }
 
 template<typename T>
-__global__ void batched_daxpy_kernel(
+__global__ __launch_bounds__(MAX_BATCHED_DAXPY_BLOCK_SIZE)
+void batched_daxpy_kernel(
     const T scale,
     const T* __restrict__ alphas,
     const T* __restrict__ mat_x,
@@ -553,13 +554,16 @@ void batched_daxpy_dcu(
     const T* alphas, 
     const T* mat_x, 
     T* y, 
-    uint N, uint col) {
-    dim3 daxpyThreads(256); 
+    uint N, uint col
+) {
+    const int BLOCK_SIZE = N>(1 << 20) ? 1024 : 512; 
+
+    dim3 daxpyThreads(BLOCK_SIZE); 
     dim3 daxpyBlocks(std::min((int)((N + daxpyThreads.x - 1)/ daxpyThreads.x),
                               20 * NUM_SM ));
     batched_daxpy_kernel<T><<<daxpyBlocks, daxpyThreads, col * sizeof(T)>>>(
         scale, alphas, mat_x, y, N, col);
-}
+} 
 
 #define VEC_THREAD_LABOUR 4
 

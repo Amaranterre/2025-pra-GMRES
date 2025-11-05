@@ -75,9 +75,11 @@ const int ATOMIC_REDUCE_THRESHOLD = 4;
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE
  * be power of 2
  */
-const int MAX_BLOCK_SIZE = 256;
-const int NORM_BLOCK_SIZE = 1024;
-const int DOTPRODUCT_BLOCK_SIZE = 256;
+const uint MAX_BLOCK_SIZE = 256;
+const uint NORM_BLOCK_SIZE = 1024;
+const uint DOTPRODUCT_BLOCK_SIZE = 256;
+
+const uint MAX_BATCHED_DAXPY_BLOCK_SIZE = 1024;
 
 const int GROUP_SIZE = 3;
 
