@@ -420,12 +420,6 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                 );
             }
 
-            // // 对 q_d_r0 进行正交化
-            // orthogonalize_steps_dcu<float>(
-            //     q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-            //     d_tmp_t_H + i * (RESTART_TIMES + 2), N, i
-            // );
-
             batched_dotProduct_dcu_vec<float>(
                 q_d_r0, q_V, 
                 d_orth_dp_buf1, d_orth_dp_buf2,
@@ -440,15 +434,6 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                 (float*) f64_norm_buf1,
                 (float*) f64_norm_buf2
             );
-
-            // // 计算正交化后 q_d_r0 的范数
-            // calculateNorm_dcu<float>(
-            //     q_d_r0, 
-            //     (float*) f64_norm_buf1,
-            //     (float*) f64_norm_buf2,
-            //     d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1),
-            //     N
-            // );
 
             if(!end_of_group) {
                 d_divide_dcu<float>(d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1), q_d_r0, N);
@@ -476,28 +461,50 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                     if(idx == group_ed) {
                         // 如果正交化前后 norm 损失太多，就进行重正交化
                         if (h_tmp_H[cur_i * (RESTART_TIMES + 2) + cur_i + 1] < REORTHOGONALIZE_THRESHOLD * h_prev_norm[0]) {
-                            orthogonalize_steps_dcu<float>(
-                                q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                                d_tmp_t_H_dummy, N, cur_i
-                            );
+                            // orthogonalize_steps_dcu<float>(
+                            //     q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
+                            //     d_tmp_t_H_dummy, N, cur_i
+                            // );
+                        
+                            // calculateNorm_dcu<float>(
+                            //     q_d_r0, 
+                            //     (float* ) f64_norm_buf1, 
+                            //     (float* ) f64_norm_buf2,
+                            //     d_tmp_t_H  + cur_i * (RESTART_TIMES + 2) + cur_i + 1,
+                            //     N
+                            // );
+                            printf("DEBUG: reorth\n");
+                            for(int i = 0; i < 2; i++) {
+                                batched_dotProduct_dcu_vec<float>(
+                                    q_d_r0, q_V, 
+                                    d_orth_dp_buf1, d_orth_dp_buf2,
+                                    d_tmp_t_H_dummy, N, cur_i+1
+                                );
 
-                            daxpy_dcu<float>(1.0, d_tmp_t_H_dummy, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
-                            
-                            calculateNorm_dcu<float>(
-                                q_d_r0, 
-                                (float* ) f64_norm_buf1, 
-                                (float* ) f64_norm_buf2,
-                                d_tmp_t_H  + cur_i * (RESTART_TIMES + 2) + cur_i + 1,
-                                N
-                            );
+                                batched_axpy_nrm2_dcu<float>(
+                                    N, cur_i+1, -1,
+                                    d_tmp_t_H_dummy,
+                                    q_V, q_d_r0, 
+                                    d_tmp_t_H  + cur_i * (RESTART_TIMES + 2) + cur_i + 1,
+                                    (float*) f64_norm_buf1,
+                                    (float*) f64_norm_buf2
+                                );
+
+                                DEBUG_print_device_mem(d_tmp_t_H_dummy, cur_i+1);
+
+                                daxpy_dcu<float>(1.0, d_tmp_t_H_dummy, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
+                            }
+
+
         
-                            hipMemcpy(
+                            
+                        }
+                        hipMemcpy(
                                 h_tmp_H + cur_i * (RESTART_TIMES + 2), 
                                 d_tmp_t_H + cur_i * (RESTART_TIMES + 2), 
                                 (cur_i + 2) * sizeof(float), 
                                 hipMemcpyDeviceToHost
                             );
-                        }
                         
                         d_divide_dcu<float>(d_tmp_t_H + cur_i * (RESTART_TIMES + 2) + (cur_i + 1), q_V + (cur_i + 1) * N, N);
                         transform_dcu<float, double>(q_V + (cur_i + 1) * N, V + (cur_i + 1) * N, N); 
@@ -510,7 +517,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
                     resid = std::abs(s[cur_i + 1]);
-// std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
+std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
                 // if (resid <= RESID_LIMIT * 0.98) {
@@ -531,7 +538,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
         transform_dcu<float, double>(q_V, V, (i+1)*N);
 
         hipMemcpy(d_s, s, (i + 1) * sizeof(double), hipMemcpyHostToDevice);
-        batched_daxpy_dcu<double>(1, d_s, V, d_x_d, N, (i + 1));
+        batched_daxpy_dcu<double>(1.0, d_s, V, d_x_d, N, (i + 1));
     } while (iteration <= ITERATION_LIMIT);
 
     // auto stop = std::chrono::high_resolution_clock::now();                  //禁止修改

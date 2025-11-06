@@ -195,10 +195,10 @@ __global__ __launch_bounds__(MAX_BATCHED_DAXPY_BLOCK_SIZE)
 void batched_axpy_nrm2_kernel(
     uint N, uint col,
     const T scale,
-    const T* alphas,
-    const T* mat_x, 
-    T* y,
-    T* d_output
+    const T* __restrict__ alphas,
+    const T* __restrict__ mat_x, 
+    T* __restrict__ y,
+    T* __restrict__ d_output
 ) {
     constexpr uint NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
 
