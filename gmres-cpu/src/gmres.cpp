@@ -510,7 +510,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
                     resid = std::abs(s[cur_i + 1]);
-std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
+// std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
                 // if (resid <= RESID_LIMIT * 0.98) {
