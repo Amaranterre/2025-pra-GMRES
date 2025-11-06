@@ -78,6 +78,7 @@ const int ATOMIC_REDUCE_THRESHOLD = 4;
 const uint MAX_BLOCK_SIZE = 256;
 const uint NORM_BLOCK_SIZE = 512;
 const uint DOTPRODUCT_BLOCK_SIZE = 512;
+const uint BATCHED_AXPY_NRM2_BLOCK_SIZE = 512;
 
 const uint MAX_BATCHED_DAXPY_BLOCK_SIZE = 1024;
 
@@ -150,7 +151,28 @@ template<typename T>
 void d_divide_dcu(
     const T* alpha_p, 
     T* vec, 
-    uint N);
+    uint N
+);
+
+template<typename T>
+void batched_dotProduct_dcu_vec(
+    const T* x,
+    const T* batched_y,
+    T* batched_buffer_1, T* batched_buffer_2,
+    T* batched_o,
+    const uint N, const uint nbatch
+);
+
+template<typename T>
+void batched_axpy_nrm2_dcu(
+    uint N, uint col, const T scale,
+    const T* alphas,
+    const T* mat_x, 
+    T* y,
+    T* d_output,
+    T* buffer_1, 
+    T* buffer_2
+);
 
 template<typename T, typename Op> 
 __device__ inline T warp_reduce(T val, Op op) {

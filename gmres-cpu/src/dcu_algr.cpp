@@ -190,6 +190,143 @@ hipMemsetAsync(buffer_out, 0, 1 * sizeof(T), 0);
     return ;
 }
 
+template<typename T, uint BLOCK_SIZE>
+__global__ __launch_bounds__(MAX_BATCHED_DAXPY_BLOCK_SIZE)
+void batched_axpy_nrm2_kernel(
+    uint N, uint col,
+    const T scale,
+    const T* alphas,
+    const T* mat_x, 
+    T* y,
+    T* d_output
+) {
+    constexpr uint NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
+
+    extern __shared__ unsigned char smem[]; 
+
+    T* s_alphas = reinterpret_cast<T*>(smem);
+    T* s_warp_sums = reinterpret_cast<T*>(smem+col*sizeof(T));
+
+    const size_t l_tid = threadIdx.x;
+    const size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+
+    const uint lane = threadIdx.x % WARP_SIZE;
+    const uint warp_id = threadIdx.x / WARP_SIZE;
+
+    for (size_t i = threadIdx.x; i < col; i += blockDim.x){
+        if (i < col){
+            s_alphas[i] = alphas[i];
+        }
+    }
+    __syncthreads();
+
+    T sum = T(0);
+    T cur_y;
+    T val, other;
+
+    // Update y, get value
+    if(tid < N) {
+        for (size_t j = 0; j < col; j++) {
+            sum += s_alphas[j] * mat_x[j * N + tid];
+        }
+        cur_y = y[tid];
+        cur_y += (scale * sum);
+        y[tid] = cur_y;            
+    } else {
+        cur_y = T(0);
+    }
+
+    val = cur_y*cur_y;
+    val = warp_reduce(val, Plus<T>());
+
+    if(lane == 0) {
+        s_warp_sums[warp_id] = val;
+    }
+    __syncthreads();
+
+    if (threadIdx.x < NUM_WARPS) {
+        val = s_warp_sums[threadIdx.x];
+
+#pragma unroll
+        for(int offset = NUM_WARPS / 2; offset > 0; offset >>= 1) {
+            other = __shfl_down(val, offset);
+            val = val + other;
+        }
+    }
+
+    if (l_tid == 0) {
+        d_output[blockIdx.x] = val;
+    }
+}
+
+template<typename T>
+void batched_axpy_nrm2_dcu(
+    uint N, uint col, const T scale,
+    const T* alphas,
+    const T* mat_x, T* y,
+    T* d_output,
+    T* buffer_1, 
+    T* buffer_2
+) {
+    static_assert(BATCHED_AXPY_NRM2_BLOCK_SIZE % WARP_SIZE == 0,
+                "BLOCK_SIZE must be a multiple of WARP_SIZE.");
+    static_assert(BATCHED_AXPY_NRM2_BLOCK_SIZE / WARP_SIZE <= WARP_SIZE,
+                "Number of warps in a block should be less than warps size, so it can be warp reduced");
+
+    constexpr uint NUM_WARPS = BATCHED_AXPY_NRM2_BLOCK_SIZE / WARP_SIZE;
+    const uint smem_size = col*sizeof(T) + NUM_WARPS*sizeof(T);
+
+    dim3 threads(BATCHED_AXPY_NRM2_BLOCK_SIZE); 
+    dim3 blocks((N + threads.x - 1) / threads.x);
+
+    T total_sum = T(0);
+
+    batched_axpy_nrm2_kernel<T, BATCHED_AXPY_NRM2_BLOCK_SIZE><<<blocks, threads, smem_size>>>(
+        N, col, scale,
+        alphas, mat_x, y,
+        buffer_1
+    );
+
+    // Then reduce
+    uint curN = blocks.x;
+    blocks.x = (curN + threads.x - 1) / threads.x;
+
+    T* tmp_p;
+    T* buffer_in = buffer_1;
+    T* buffer_out = buffer_2;
+
+    if (curN == 1) {
+        norm_output_kernel<T> <<<1, 1>>>(buffer_in, d_output);
+        return ;
+    }
+ 
+    while (true) {
+        if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
+            // 当需要的归约 block很少 (2, 3)个，直接使用 atomic 一次性归约完毕
+            hipMemsetAsync(buffer_out, 0, 1 * sizeof(T), 0);
+            reduce_kernel_v2_atomic<<<blocks, threads>>>(buffer_in, buffer_out, curN);
+            norm_output_kernel<T> <<<1, 1>>>(buffer_out, d_output);
+            break;
+        }
+
+        if(blocks.x == 1) {
+            reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
+            norm_output_kernel<T> <<<1, 1>>>(buffer_out, d_output);
+            break;
+        } else {
+            reduce_kernel_v2<T><<<blocks, threads>>>(buffer_in, buffer_out, curN);
+        }
+
+        // ping-pong
+        tmp_p = buffer_in; buffer_in = buffer_out; buffer_out = tmp_p;
+     
+        curN = blocks.x;
+        blocks.x = (curN + threads.x - 1) / threads.x;
+    }
+
+    return ;
+}
+
 template<typename T>
 __global__ void batched_dotProduct_kernel(
     const T* __restrict__ x,
@@ -717,3 +854,5 @@ template void transform_dcu<double, float>(const double* src, float* dst, uint l
 
 template void d_divide_dcu<double>(const double*, double*, uint N);
 template void d_divide_dcu<float>(const float*, float*, uint N);
+
+template void batched_axpy_nrm2_dcu<float>(uint N, uint col, const float scale, const float* alphas, const float* mat_x, float* y, float* d_output, float* buffer_1, float* buffer_2);

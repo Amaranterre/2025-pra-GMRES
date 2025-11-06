@@ -355,7 +355,7 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
         hipMemcpy(&beta, f64_d_tmp_v, sizeof(double), hipMemcpyDeviceToHost);
 
-        if(beta < (1e-6 - 1e-8) * init_res) {
+        if(beta < (1e-6 - 1e-9) * init_res) {
             break;
         }
 
@@ -420,21 +420,35 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                 );
             }
 
-            // 对 q_d_r0 进行正交化
-            orthogonalize_steps_dcu<float>(
-                q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
-                d_tmp_t_H + i * (RESTART_TIMES + 2), N, i
+            // // 对 q_d_r0 进行正交化
+            // orthogonalize_steps_dcu<float>(
+            //     q_d_r0, q_V, d_orth_dp_buf1, d_orth_dp_buf2,
+            //     d_tmp_t_H + i * (RESTART_TIMES + 2), N, i
+            // );
+
+            batched_dotProduct_dcu_vec<float>(
+                q_d_r0, q_V, 
+                d_orth_dp_buf1, d_orth_dp_buf2,
+                d_tmp_t_H + i * (RESTART_TIMES + 2), N, i + 1
             );
 
-
-            // 计算正交化后 q_d_r0 的范数
-            calculateNorm_dcu<float>(
-                q_d_r0, 
-                (float*) f64_norm_buf1,
-                (float*) f64_norm_buf2,
+            batched_axpy_nrm2_dcu<float>(
+                N, i+1, -1,
+                d_tmp_t_H + i * (RESTART_TIMES + 2),
+                q_V, q_d_r0, 
                 d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1),
-                N
+                (float*) f64_norm_buf1,
+                (float*) f64_norm_buf2
             );
+
+            // // 计算正交化后 q_d_r0 的范数
+            // calculateNorm_dcu<float>(
+            //     q_d_r0, 
+            //     (float*) f64_norm_buf1,
+            //     (float*) f64_norm_buf2,
+            //     d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1),
+            //     N
+            // );
 
             if(!end_of_group) {
                 d_divide_dcu<float>(d_tmp_t_H + i * (RESTART_TIMES + 2) + (i + 1), q_d_r0, N);
@@ -496,12 +510,13 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
                     resid = std::abs(s[cur_i + 1]);
-// std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
+std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
-                if (resid <= RESID_LIMIT * 0.99) {
-                    break;
-                }
+                // if (resid <= RESID_LIMIT * 0.98) {
+                //     std::cout << "jump out of inner iter" << std::endl;
+                //     break;
+                // }
             }
 
             if (iteration >= ITERATION_LIMIT)
