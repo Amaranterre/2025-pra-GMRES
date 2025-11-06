@@ -162,7 +162,7 @@ void calculateNorm_dcu(
         norm_output_kernel<T> <<<1, 1>>>(buffer_in, d_output);
         return ;
     }
-
+ 
     while (true) {
         if (blocks.x != 1 && blocks.x < ATOMIC_REDUCE_THRESHOLD) {
             // 当需要的归约 block很少 (2, 3)个，直接使用 atomic 一次性归约完毕
@@ -220,7 +220,8 @@ template<> struct VecType<float>  { using type = float4; static constexpr int wi
 template<> struct VecType<double> { using type = double2; static constexpr int width = 2; };
 
 template<typename T, uint BLOCK_SIZE>
-__global__ void batched_dotProduct_kernel_vec(
+__global__  __launch_bounds__(DOTPRODUCT_BLOCK_SIZE)
+ void batched_dotProduct_kernel_vec(
     const T* __restrict__ x,
     const T* __restrict__ batched_y,
     T* __restrict__ partial,
@@ -306,7 +307,8 @@ __global__ void batched_dotProduct_kernel_vec(
 }
 
 template<typename T, uint BLOCK_SIZE>
-__global__ void batched_dotProduct_reduce_kernel_v2(
+__global__ __launch_bounds__(DOTPRODUCT_BLOCK_SIZE)
+ void batched_dotProduct_reduce_kernel_v2(
     const T* __restrict__ vals, 
     T* __restrict__ output, 
     const uint N, const uint nbatch
@@ -357,7 +359,8 @@ __global__ void batched_dotProduct_reduce_kernel_v2(
 }
 
 template<typename T>
-__global__ void batched_dotProduct_reduce_kernel_atomic(
+__global__ __launch_bounds__(DOTPRODUCT_BLOCK_SIZE)
+void batched_dotProduct_reduce_kernel_atomic(
     const T* __restrict__ vals, 
     T* __restrict__ output, 
     const uint N, const uint nbatch
@@ -366,7 +369,7 @@ __global__ void batched_dotProduct_reduce_kernel_atomic(
     unsigned int col = blockDim.x * blockIdx.x + threadIdx.x;
     unsigned int row = blockIdx.y;
     
-    T val = block_reduce_256<T>(col < N ? vals[col + row * N] : T(0), Plus<T>());
+    T val = block_reduce<T>(col < N ? vals[col + row * N] : T(0), Plus<T>());
     
     if (tid == 0) {
         atomicAdd(output + row, val);
