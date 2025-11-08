@@ -329,9 +329,8 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                              HIP_SPARSE_ALGR,
                              &hipsparse_dBuffer_f32);
 
-
-
-
+    const uint REORTH_NUMS = N > (1 << 20) ? 1 : 2;
+ 
     // 任何对稀疏矩阵的预处理操作，如稀疏矩阵压缩格式转换、非零元数组或向量的精度转换、稀疏矩阵的非零元特征计算等，均需放在计时范围内，相关内存申请和释放除外
 
     /****GMRES计算过程****/
@@ -473,8 +472,9 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                             //     d_tmp_t_H  + cur_i * (RESTART_TIMES + 2) + cur_i + 1,
                             //     N
                             // );
-                            printf("DEBUG: reorth\n");
-                            for(int i = 0; i < 2; i++) {
+                            // printf("DEBUG: reorth\n");
+                            
+                            for(int i = 0; i < REORTH_NUMS; i++) {
                                 batched_dotProduct_dcu_vec<float>(
                                     q_d_r0, q_V, 
                                     d_orth_dp_buf1, d_orth_dp_buf2,
@@ -490,14 +490,10 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                                     (float*) f64_norm_buf2
                                 );
 
-                                DEBUG_print_device_mem(d_tmp_t_H_dummy, cur_i+1);
+                                // DEBUG_print_device_mem(d_tmp_t_H_dummy, cur_i+1);
 
                                 daxpy_dcu<float>(1.0, d_tmp_t_H_dummy, d_tmp_t_H + cur_i * (RESTART_TIMES + 2), cur_i + 1);
                             }
-
-
-        
-                            
                         }
                         hipMemcpy(
                                 h_tmp_H + cur_i * (RESTART_TIMES + 2), 
@@ -517,13 +513,13 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
 
                     rotation2(RESTART_TIMES, H, cs, sn, s, cur_i);
                     resid = std::abs(s[cur_i + 1]);
-std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
+// std::cout << "iter: " << iteration << " resid: " << resid << std::endl;
                 }
 
-                // if (resid <= RESID_LIMIT * 0.98) {
-                //     std::cout << "jump out of inner iter" << std::endl;
-                //     break;
-                // }
+                if (resid <= RESID_LIMIT * 0.98) {
+                    // std::cout << "jump out of inner iter" << std::endl;
+                    break;
+                }
             }
 
             if (iteration >= ITERATION_LIMIT)
