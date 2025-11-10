@@ -75,7 +75,8 @@ const int ATOMIC_REDUCE_THRESHOLD = 4;
  * We assume NORM_BLOCK_SIZE and DOTPRODUCT_BLOCK_SIZE
  * be power of 2
  */
-const uint MAX_BLOCK_SIZE = 256;
+const uint BLOCK_SIZE = 512;
+const uint MAX_BLOCK_SIZE = 512;
 const uint NORM_BLOCK_SIZE = 512;
 const uint DOTPRODUCT_BLOCK_SIZE = 512;
 const uint BATCHED_AXPY_NRM2_BLOCK_SIZE = 512;

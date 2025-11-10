@@ -14,7 +14,8 @@ template<> constexpr hipDataType hip_type_of<double>() { return HIP_R_64F; }
 // ===================== Kernels & Functions (Templated) =====================
 
 template<typename T>
-__global__ void d_divide_kernel(
+__global__  __launch_bounds__(BLOCK_SIZE)
+void d_divide_kernel(
     const T* __restrict__ alpha_p,
     T* __restrict__ vec,
     uint N
@@ -34,7 +35,7 @@ void d_divide_dcu(
     const T* alpha_p, 
     T* vec, 
     uint N) {
-    dim3 threads(256); 
+    dim3 threads(BLOCK_SIZE); 
     dim3 blocks(std::min((int)((N + threads.x - 1)/ threads.x),
                               20 * NUM_SM ));
 
@@ -356,13 +357,13 @@ struct VecType;
 template<> struct VecType<float>  { using type = float4; static constexpr int width = 4; };
 template<> struct VecType<double> { using type = double2; static constexpr int width = 2; };
 
-template<typename T, uint BLOCK_SIZE>
+template<typename T, uint BLOCK_SIZE, uint NBATCH>
 __global__  __launch_bounds__(DOTPRODUCT_BLOCK_SIZE)
  void batched_dotProduct_kernel_vec(
     const T* __restrict__ x,
     const T* __restrict__ batched_y,
     T* __restrict__ partial,
-    const uint N, const uint nbatch
+    const uint N
 ) {
     static_assert(BLOCK_SIZE % WARP_SIZE == 0,
                     "BLOCK_SIZE must be a multiple of WARP_SIZE.");
@@ -393,7 +394,7 @@ __global__  __launch_bounds__(DOTPRODUCT_BLOCK_SIZE)
     const T* x_s = reinterpret_cast<const T*>(&x_vec);
 
 #pragma unroll
-    for (uint b = 0; b < nbatch; ++b) {
+    for (uint b = 0; b < NBATCH; ++b) {
         T sum = T(0);
 
         if (g_tid < vecN) {
@@ -429,7 +430,7 @@ __global__  __launch_bounds__(DOTPRODUCT_BLOCK_SIZE)
 
     if (threadIdx.x < NUM_WARPS) {
 #pragma unroll
-        for(int b = 0; b < nbatch; b++) {
+        for(int b = 0; b < NBATCH; b++) {
             T val = s_warp_sums[threadIdx.x + b * NUM_WARPS];
             #pragma unroll
             for(int offset = NUM_WARPS / 2; offset > 0; offset >>= 1) {
@@ -441,6 +442,38 @@ __global__  __launch_bounds__(DOTPRODUCT_BLOCK_SIZE)
             }
         }
     }
+}
+
+template<typename T, uint BLOCK_SIZE, uint NB>
+struct DotLauncherNB {
+  static void run(const T* x,
+                  const T* batched_y,
+                  T* partial,
+                  uint N,
+                  dim3 blocks, dim3 threads,
+                  hipStream_t stream) {
+    constexpr uint NUM_WARPS = BLOCK_SIZE / WARP_SIZE;
+    const size_t shmem_bytes = size_t(NUM_WARPS) * NB * sizeof(T);
+    hipLaunchKernelGGL(
+      HIP_KERNEL_NAME(batched_dotProduct_kernel_vec<T, BLOCK_SIZE, NB>),
+      blocks, threads, shmem_bytes, stream,
+      x, batched_y, partial, N
+    );
+  }
+};
+
+// 将一组可支持的 NBATCH 值打包进 integer_sequence
+template<typename T, uint BLOCK_SIZE, uint... NBs>
+bool dispatch_by_nbatch(uint nbatch,
+                        std::integer_sequence<uint, NBs...>,
+                        const T* x, const T* batched_y, T* partial,
+                        uint N, dim3 blocks, dim3 threads,
+                        hipStream_t stream) {
+  // 命中一个就发射相应的模板 kernel
+  bool hit = ((nbatch == NBs ? (DotLauncherNB<T, BLOCK_SIZE, NBs>::run(
+                  x, batched_y, partial, N, blocks, threads, stream
+                ), true) : false) || ...);
+  return hit;
 }
 
 template<typename T, uint BLOCK_SIZE>
@@ -533,9 +566,18 @@ void batched_dotProduct_dcu_vec(
     size_t shmem_bytes_for_reduce = NUM_WARPS * nbatch * sizeof(T);
 
 
-    batched_dotProduct_kernel_vec<T, DOTPRODUCT_BLOCK_SIZE><<<blocks, threads, shmem_bytes_for_reduce>>>(
-        x, batched_y, (blocks.x == 1 ? batched_o : batched_buffer_1), N, nbatch
+    // 这里列出你希望“静态展开”的 NBATCH 值集合：
+    // 可按使用场景扩展，比如 {1,2,3,4,8,16,32} 等
+    constexpr auto NBSEQ = std::integer_sequence<uint, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21>{};
+
+    // 1) 先尝试命中静态 NBATCH 集合，拿到展开优化
+    bool launched = dispatch_by_nbatch<T, DOTPRODUCT_BLOCK_SIZE>(
+        nbatch, NBSEQ, x, batched_y, (blocks.x == 1 ? batched_o : batched_buffer_1), N, blocks, threads, 0
     );
+
+    // batched_dotProduct_kernel_vec<T, DOTPRODUCT_BLOCK_SIZE><<<blocks, threads, shmem_bytes_for_reduce>>>(
+    //     x, batched_y, (blocks.x == 1 ? batched_o : batched_buffer_1), N, nbatch
+    // );
     if (blocks.x == 1) {
         // 只有 1 个 block，结果已直接写入 batched_o
         return;
@@ -749,7 +791,8 @@ void dcopy_dcu(const T* src, T* dst, uint N) {
 }
 
 
-__global__ void transform_f2d_kernel(const float* __restrict__ src,
+__global__  __launch_bounds__(BLOCK_SIZE) 
+void transform_f2d_kernel(const float* __restrict__ src,
                                      double* __restrict__ dst,
                                      unsigned int len) {
     using V4 = float4;
@@ -772,7 +815,8 @@ __global__ void transform_f2d_kernel(const float* __restrict__ src,
             }
 }
 
-__global__ void transform_d2f_kernel(const double* __restrict__ src,
+__global__  __launch_bounds__(BLOCK_SIZE) 
+void transform_d2f_kernel(const double* __restrict__ src,
                                      float* __restrict__ dst,
                                      unsigned int len) {
     using V2 = double2;
@@ -795,7 +839,7 @@ __global__ void transform_d2f_kernel(const double* __restrict__ src,
 
 template<typename Q, typename T>
 void transform_dcu(const Q* src, T* dst, unsigned int len) {
-    const int threads = 256;
+    const int threads = BLOCK_SIZE;
 
     auto launch = [&](int vec_width, void(*kernel)(const Q*, T*, unsigned int)) {
         int blocks = int(( (size_t(len) + threads * size_t(vec_width) - 1 ) / (threads * size_t(vec_width)) ));
@@ -817,7 +861,7 @@ template<typename T>
 void orthogonalize_steps_dcu(
     T* d_r0, const T* V, 
     T* batched_buffer_1, T* batched_buffer_2,
-    T* d_tmp_H, 
+    T* d_tmp_H,  
     int N, int steps
 ) { 
     batched_dotProduct_dcu_vec<T>(d_r0, V, batched_buffer_1, batched_buffer_2, d_tmp_H, N, steps + 1);
