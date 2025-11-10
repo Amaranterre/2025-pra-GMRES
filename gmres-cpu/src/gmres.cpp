@@ -258,6 +258,19 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
     double hipsparse_alpha = 1.0, hipsparse_beta = 0.0;
     float hipsparse_alpha_32 = 1.0, hipsparse_beta_32 = 0.0;
 
+    float* d_vals_f32 = NULL;
+    hipMalloc((void **) &d_vals_f32, nnz * sizeof(float));
+    transform_dcu<double, float>(d_vals, d_vals_f32, nnz);
+    hipDeviceSynchronize();
+
+    hipsparseSpMatDescr_t hipsparse_matA_f32;
+    hipsparseCreateCsr(&hipsparse_matA_f32,
+                       nrows, ncols, nnz,
+                       (void*)d_rows, (void*)d_cols, (void*)d_vals_f32,
+                       HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_32I,
+                       HIPSPARSE_INDEX_BASE_ZERO,
+                       HIP_R_32F);
+
     // =======如果已移植为DCU代码，请更换为下列计时==========
     hipEvent_t test_start_event, test_stop_event;
     hipEventCreate(&test_start_event);
@@ -289,19 +302,6 @@ RESULT gmres_core(SpM<double> *A_d, double *x_d, double *_b)
                              HIP_R_64F,
                              HIP_SPARSE_ALGR,
                              &hipsparse_dBuffer);
-
-    float* d_vals_f32 = NULL;
-    hipMalloc((void **) &d_vals_f32, nnz * sizeof(float));
-    transform_dcu<double, float>(d_vals, d_vals_f32, nnz);
-    hipDeviceSynchronize();
-
-    hipsparseSpMatDescr_t hipsparse_matA_f32;
-    hipsparseCreateCsr(&hipsparse_matA_f32,
-                       nrows, ncols, nnz,
-                       (void*)d_rows, (void*)d_cols, (void*)d_vals_f32,
-                       HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_32I,
-                       HIPSPARSE_INDEX_BASE_ZERO,
-                       HIP_R_32F);
 
     size_t hipsparse_bufferSize_f32 = 0;
     void* hipsparse_dBuffer_f32 = nullptr;
